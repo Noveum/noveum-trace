@@ -1970,3 +1970,54 @@ class TestBuildLLMMetrics:
         assert result["llm.output_tokens"] == 18
         assert "llm.total_tokens" not in result
         assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_native_reasoning_tokens_preferred(self, mock_session: Mock) -> None:
+        """Newer plugins: completion includes thoughts, reasoning_tokens carries them."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            completion_tokens=144,
+            total_tokens=162,
+            reasoning_tokens=126,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.output_tokens"] == 144
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_zero_native_reasoning_falls_back_to_difference(
+        self, mock_session: Mock
+    ) -> None:
+        """A reasoning_tokens field left at 0 does not hide thoughts in total."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            completion_tokens=18,
+            total_tokens=162,
+            reasoning_tokens=0,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_merge_sums_reasoning_tokens(self, mock_session: Mock) -> None:
+        """A speech with a tool call keeps reasoning from every request."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        first = manager._build_llm_metrics(
+            self._metrics(prompt_tokens=18, completion_tokens=10, total_tokens=78)
+        )
+        second = manager._build_llm_metrics(
+            self._metrics(prompt_tokens=40, completion_tokens=20, total_tokens=90)
+        )
+
+        merged = manager._merge_llm_metrics(first, second)
+
+        assert merged["llm.input_tokens"] == 58
+        assert merged["llm.output_tokens"] == 30
+        assert merged["llm.total_tokens"] == 168
+        assert merged["llm.reasoning_tokens"] == 80

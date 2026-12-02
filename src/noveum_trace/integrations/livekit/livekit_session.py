@@ -600,8 +600,13 @@ class _LiveKitTracingManager:
             llm_metrics["llm.output_tokens"] = completion_tokens
         if total_tokens is not None:
             llm_metrics.setdefault("llm.total_tokens", total_tokens)
-            # Gemini reports thoughts only inside total_tokens; for OpenAI-style
-            # usage total equals prompt plus completion so this is 0.
+        # Newer plugins report thoughts in reasoning_tokens (and count them in
+        # completion_tokens). Older Gemini plugins show them only inside
+        # total_tokens; for OpenAI-style usage the difference is 0.
+        native_reasoning = getattr(metrics, "reasoning_tokens", None)
+        if isinstance(native_reasoning, int) and native_reasoning > 0:
+            llm_metrics["llm.reasoning_tokens"] = native_reasoning
+        elif total_tokens is not None:
             llm_metrics["llm.reasoning_tokens"] = max(
                 0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
             )
@@ -677,7 +682,12 @@ class _LiveKitTracingManager:
         self, existing: dict[str, Any], incoming: dict[str, Any]
     ) -> dict[str, Any]:
         merged = dict(incoming)
-        for key in ["llm.input_tokens", "llm.output_tokens", "llm.total_tokens"]:
+        for key in [
+            "llm.input_tokens",
+            "llm.output_tokens",
+            "llm.total_tokens",
+            "llm.reasoning_tokens",
+        ]:
             if key in merged and key in existing:
                 merged[key] = merged[key] + existing[key]
         for key in ["llm.cost.input", "llm.cost.output", "llm.cost.total"]:

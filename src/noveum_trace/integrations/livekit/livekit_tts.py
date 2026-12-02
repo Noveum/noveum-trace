@@ -309,10 +309,6 @@ class _WrappedSynthesizeStream:
                         if delta_text:
                             input_text = delta_text
 
-                    # Count characters before the display fallback, so a model
-                    # that literally says "unknown" is still billed for it.
-                    tts_characters = len(input_text) if input_text else 0
-
                     # Final fallback: use "unknown" if we still have no text
                     if not input_text:
                         input_text = "unknown"
@@ -342,9 +338,6 @@ class _WrappedSynthesizeStream:
                     # Build additional attributes
                     additional_attrs = {
                         "tts.input_text": input_text,
-                        # Platform cost pipeline reads tts.characters; the
-                        # "unknown" fallback is not billable text
-                        "tts.characters": tts_characters,
                         "tts.mode": "streaming",
                         "tts.is_final": audio.is_final,
                     }
@@ -558,8 +551,6 @@ class _WrappedChunkedStream:
                 # Build additional attributes
                 additional_attrs = {
                     "tts.input_text": input_text,
-                    # Platform cost pipeline reads tts.characters
-                    "tts.characters": len(input_text),
                     "tts.mode": "batch",
                     "tts.is_final": (
                         self._first_audio.is_final if self._first_audio else True

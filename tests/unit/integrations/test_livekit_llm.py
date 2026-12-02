@@ -616,6 +616,34 @@ class TestTokenMetrics:
         assert attributes["llm.completion_tokens"] == 18
         assert "llm.reasoning_tokens" not in attributes
 
+    def test_native_reasoning_tokens_preferred(self, wrapped_stream):
+        """Newer plugins: completion includes thoughts, reasoning_tokens carries them."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=144,
+            prompt_tokens=18,
+            total_tokens=162,
+            reasoning_tokens=126,
+            spec=[],
+        )
+        attributes = {}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert attributes["llm.reasoning_tokens"] == 126
+
+    def test_zero_native_reasoning_falls_back_to_difference(self, wrapped_stream):
+        """A reasoning_tokens field left at 0 does not hide thoughts in total."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=18,
+            prompt_tokens=18,
+            total_tokens=162,
+            reasoning_tokens=0,
+            spec=[],
+        )
+        attributes = {}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert attributes["llm.reasoning_tokens"] == 126
+
     def test_no_token_attributes_without_usage(self, wrapped_stream):
         """Nothing is written when no usage was captured."""
         wrapped_stream._usage = None

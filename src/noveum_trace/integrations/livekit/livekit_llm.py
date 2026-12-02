@@ -607,9 +607,13 @@ class _WrappedLLMStream:
         attributes["llm.prompt_tokens"] = prompt_tokens
         attributes["llm.total_tokens"] = total_tokens
 
-        # Gemini reports thoughts only inside total_tokens; for OpenAI-style usage
-        # total equals prompt plus completion so this is 0.
-        if total_tokens is not None:
+        # Newer plugins report thoughts in reasoning_tokens (and count them in
+        # completion_tokens). Older Gemini plugins show them only inside
+        # total_tokens; for OpenAI-style usage the difference is 0.
+        native_reasoning = getattr(self._usage, "reasoning_tokens", None)
+        if isinstance(native_reasoning, int) and native_reasoning > 0:
+            attributes["llm.reasoning_tokens"] = native_reasoning
+        elif total_tokens is not None:
             attributes["llm.reasoning_tokens"] = max(
                 0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
             )
