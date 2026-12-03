@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.6.x] — Current (2026)
 
+### Unreleased
+
+- **`integrations_config` switches now do something.** They used to be stored and never read, so `enabled: True` turned nothing on. Now `noveum_trace.init()` acts on them: `{"llamaindex": {"enabled": True}}` calls `setup_llamaindex_tracing()`, and `{"openai": {"enabled": True}}` calls `setup_openai_agents_tracing()` (OpenAI Agents SDK only, not plain `openai` client calls). Other keys under a switch are passed to that function as options. If the setup fails, for example because the package is not installed, `init()` shuts down and raises instead of leaving tracing half started.
+- **Enabling `langchain` or `anthropic` now raises `ConfigurationError`.** Neither has a setup to call: for LangChain, pass `NoveumTraceCallbackHandler` to your calls; there is no Anthropic integration yet. Leaving them off (the default) is unchanged. A switch that is not a mapping, such as `{"llamaindex": True}`, is also refused.
+
 ### 1.6.0
 
 - **Large traces are no longer rejected.** A trace bigger than `transport_config["max_request_bytes"]` (default 8 MiB) is split into chunks and posted one at a time to `/v1/traces/chunks`; the platform assembles them into a single trace. Long voice calls that used to fail with `413 Payload Too Large` now upload. Requires a Noveum platform that serves `/v1/traces/chunks` (Noveum cloud does from Nov 24, 2026).
