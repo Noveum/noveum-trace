@@ -136,6 +136,17 @@ class IntegrationConfig:
     openai: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
     anthropic: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
 
+    def is_enabled(self, name: str) -> bool:
+        settings = getattr(self, name)
+        if not isinstance(settings, dict):
+            raise ConfigurationError(
+                f"integrations.{name} must be a mapping such as "
+                f"{{'enabled': True}}, got {settings!r}"
+            )
+        return _parse_config_bool(
+            settings.get("enabled", False), field_name=f"integrations.{name}.enabled"
+        )
+
 
 @dataclass
 class Config:
@@ -301,7 +312,14 @@ class Config:
             "security.data_residency (a platform setting)": self.security.data_residency,
             "tracing.capture_errors=False": not self.tracing.capture_errors,
             "tracing.capture_performance": self.tracing.capture_performance,
+            "integrations.langchain (pass NoveumTraceCallbackHandler to your "
+            "LangChain calls instead)": self.integrations.is_enabled("langchain"),
+            "integrations.anthropic (there is no anthropic integration yet)": (
+                self.integrations.is_enabled("anthropic")
+            ),
         }
+        for wired in ("llamaindex", "openai"):
+            self.integrations.is_enabled(wired)
         for name, is_set in unsupported.items():
             if is_set:
                 raise ConfigurationError(

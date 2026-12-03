@@ -5,10 +5,15 @@ Tests import error handling for LiveKit integrations and the public
 ``init()`` entry point.
 """
 
-from unittest.mock import patch
+import sys
+import types
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 import noveum_trace
 from noveum_trace.core import config as config_module
+from noveum_trace.utils.exceptions import ConfigurationError
 
 
 class TestInitLiveKitImports:
@@ -146,3 +151,103 @@ class TestInitEndpoint:
             noveum_trace.init(project="test-project", api_key="test-key")
 
         assert config_module.get_config().endpoint == noveum_trace.DEFAULT_ENDPOINT
+
+
+class TestInitIntegrationFlags:
+    """``integrations_config`` switches call the matching integration setup."""
+
+    LLAMAINDEX = "noveum_trace.integrations.llamaindex"
+    OPENAI_AGENTS = "noveum_trace.integrations.openai_agents"
+
+    def _reset_state(self):
+        with noveum_trace._client_lock:
+            noveum_trace._client = None
+        config_module._config = None
+
+    def setup_method(self):
+        self._reset_state()
+
+    def teardown_method(self):
+        self._reset_state()
+
+    def _fake_module(self, setup_name, setup):
+        module = types.ModuleType("fake_integration")
+        setattr(module, setup_name, setup)
+        return module
+
+    def _init(self, integrations):
+        with patch.dict("os.environ", {}, clear=True):
+            noveum_trace.init(
+                project="test-project",
+                api_key="test-key",
+                integrations_config=integrations,
+            )
+
+    def test_enabled_llamaindex_calls_setup_with_its_options(self):
+        seen_initialized = []
+        setup = MagicMock(
+            side_effect=lambda **_: seen_initialized.append(
+                noveum_trace.is_initialized()
+            )
+        )
+        fake = self._fake_module("setup_llamaindex_tracing", setup)
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            self._init(
+                {"llamaindex": {"enabled": True, "capture_embedding_chunks": True}}
+            )
+
+        setup.assert_called_once_with(capture_embedding_chunks=True)
+        assert seen_initialized == [True]
+
+    def test_enabled_openai_calls_agents_setup(self):
+        setup = MagicMock()
+        fake = self._fake_module("setup_openai_agents_tracing", setup)
+        with patch.dict(sys.modules, {self.OPENAI_AGENTS: fake}):
+            self._init({"openai": {"enabled": "true", "replace_processors": True}})
+
+        setup.assert_called_once_with(replace_processors=True)
+
+    def test_disabled_or_absent_switch_calls_nothing(self):
+        llama, agents = MagicMock(), MagicMock()
+        fakes = {
+            self.LLAMAINDEX: self._fake_module("setup_llamaindex_tracing", llama),
+            self.OPENAI_AGENTS: self._fake_module(
+                "setup_openai_agents_tracing", agents
+            ),
+        }
+        with patch.dict(sys.modules, fakes):
+            self._init({"llamaindex": {"enabled": False}})
+
+        llama.assert_not_called()
+        agents.assert_not_called()
+        assert noveum_trace.is_initialized()
+
+    def test_failed_setup_rolls_back_init(self):
+        setup = MagicMock(side_effect=RuntimeError("boom"))
+        fake = self._fake_module("setup_llamaindex_tracing", setup)
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            with pytest.raises(RuntimeError, match="boom"):
+                self._init({"llamaindex": {"enabled": True}})
+
+        assert not noveum_trace.is_initialized()
+
+    def test_missing_package_names_the_extra_and_rolls_back(self):
+        with patch.dict(sys.modules, {self.LLAMAINDEX: None}):
+            with pytest.raises(ImportError, match=r"noveum-trace\[llamaindex\]"):
+                self._init({"llamaindex": {"enabled": True}})
+
+        assert not noveum_trace.is_initialized()
+
+    @pytest.mark.parametrize(
+        "name, hint",
+        [("langchain", "NoveumTraceCallbackHandler"), ("anthropic", "anthropic")],
+    )
+    def test_unwired_switch_is_refused_before_client_starts(self, name, hint):
+        with pytest.raises(ConfigurationError, match=hint):
+            self._init({name: {"enabled": True}})
+
+        assert not noveum_trace.is_initialized()
+
+    def test_switch_that_is_not_a_mapping_is_refused(self):
+        with pytest.raises(ConfigurationError, match="integrations.llamaindex"):
+            self._init({"llamaindex": True})

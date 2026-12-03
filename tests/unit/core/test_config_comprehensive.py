@@ -417,7 +417,7 @@ class TestConfig:
             },
             "integrations": {
                 "openai": {"enabled": True},
-                "langchain": {"enabled": True, "auto_trace": True},
+                "llamaindex": {"enabled": True, "capture_embedding_chunks": True},
             },
         }
 
@@ -432,7 +432,10 @@ class TestConfig:
         assert config.security.pii_enabled is False
         assert config.security.pii_salt == "custom-salt"
         assert config.integrations.openai == {"enabled": True}
-        assert config.integrations.langchain == {"enabled": True, "auto_trace": True}
+        assert config.integrations.llamaindex == {
+            "enabled": True,
+            "capture_embedding_chunks": True,
+        }
 
     def test_config_from_dict_pii_enabled_without_salt_raises(self):
         with pytest.raises(ConfigurationError, match="pii_salt is missing"):

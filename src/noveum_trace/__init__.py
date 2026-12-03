@@ -39,6 +39,7 @@ __author__ = "Noveum Team"
 __email__ = "engineering@noveum.ai"
 __license__ = "Apache-2.0"
 
+import importlib
 import os
 import threading
 import warnings
@@ -124,6 +125,38 @@ from noveum_trace.utils.exceptions import (
 _client: Optional[NoveumClient] = None
 _client_lock = threading.Lock()
 
+# Switch name -> (module, setup function, pip extra)
+_WIRED_INTEGRATIONS = {
+    "llamaindex": (
+        "noveum_trace.integrations.llamaindex",
+        "setup_llamaindex_tracing",
+        "llamaindex",
+    ),
+    "openai": (
+        "noveum_trace.integrations.openai_agents",
+        "setup_openai_agents_tracing",
+        "openai-agents",
+    ),
+}
+
+
+def _setup_enabled_integrations() -> None:
+    integrations = get_config().integrations
+    for name, (module_name, setup_name, extra) in _WIRED_INTEGRATIONS.items():
+        if not integrations.is_enabled(name):
+            continue
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError as exc:
+            raise ImportError(
+                f"integrations.{name} is enabled but its package is not installed. "
+                f'Install with: pip install "noveum-trace[{extra}]"'
+            ) from exc
+        options = {
+            k: v for k, v in getattr(integrations, name).items() if k != "enabled"
+        }
+        getattr(module, setup_name)(**options)
+
 
 def init(
     project: Optional[str] = None,
@@ -160,7 +193,12 @@ def init(
                  - transport_config: Transport layer configuration
                  - tracing_config: Tracing behavior configuration
                  - security_config: Security settings configuration
-                 - integrations_config: Integration settings
+                 - integrations_config: Turn on integrations at init. "llamaindex"
+                   calls setup_llamaindex_tracing(); "openai" calls
+                   setup_openai_agents_tracing() (OpenAI Agents SDK only). Other
+                   keys are passed to that function, e.g.
+                   {"llamaindex": {"enabled": True, "capture_embedding_chunks": True}}.
+                   "langchain" and "anthropic" cannot be enabled.
 
     Example:
         >>> import noveum_trace
@@ -313,6 +351,13 @@ def init(
 
                 _unregister_client()
                 raise
+
+    # Outside the lock: integration setups call is_initialized(), which takes it.
+    try:
+        _setup_enabled_integrations()
+    except Exception:
+        shutdown()
+        raise
 
 
 def shutdown() -> None:
