@@ -599,7 +599,21 @@ class _LiveKitTracingManager:
         if completion_tokens is not None:
             llm_metrics["llm.output_tokens"] = completion_tokens
         if total_tokens is not None:
-            llm_metrics["llm.total_tokens"] = total_tokens
+            llm_metrics.setdefault("llm.total_tokens", total_tokens)
+        # Newer plugins report thoughts in reasoning_tokens (and count them in
+        # completion_tokens). Older Gemini plugins show them only inside
+        # total_tokens; for OpenAI-style usage the difference is 0.
+        # Derived reasoning sits outside completion_tokens, so the cost estimate
+        # adds it to output; native reasoning is already inside completion.
+        unreported_reasoning = 0
+        native_reasoning = getattr(metrics, "reasoning_tokens", None)
+        if isinstance(native_reasoning, int) and native_reasoning > 0:
+            llm_metrics["llm.reasoning_tokens"] = native_reasoning
+        elif total_tokens is not None:
+            unreported_reasoning = max(
+                0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
+            )
+            llm_metrics["llm.reasoning_tokens"] = unreported_reasoning
 
         metadata = getattr(metrics, "metadata", None)
         if metadata:
@@ -627,10 +641,12 @@ class _LiveKitTracingManager:
         if cancelled is not None:
             llm_metrics["llm.cancelled"] = cancelled
 
-        self._add_llm_cost_metrics(llm_metrics)
+        self._add_llm_cost_metrics(llm_metrics, unreported_reasoning)
         return llm_metrics
 
-    def _add_llm_cost_metrics(self, llm_metrics: dict[str, Any]) -> None:
+    def _add_llm_cost_metrics(
+        self, llm_metrics: dict[str, Any], unreported_reasoning: int = 0
+    ) -> None:
         if (
             llm_metrics.get("llm.model")
             and llm_metrics.get("llm.input_tokens") is not None
@@ -641,7 +657,8 @@ class _LiveKitTracingManager:
                 cost_info = estimate_cost(
                     llm_metrics["llm.model"],
                     input_tokens=llm_metrics.get("llm.input_tokens", 0),
-                    output_tokens=llm_metrics.get("llm.output_tokens", 0),
+                    output_tokens=llm_metrics.get("llm.output_tokens", 0)
+                    + unreported_reasoning,
                 )
                 llm_metrics["llm.cost.input"] = cost_info.get("input_cost", 0)
                 llm_metrics["llm.cost.output"] = cost_info.get("output_cost", 0)
@@ -672,7 +689,12 @@ class _LiveKitTracingManager:
         self, existing: dict[str, Any], incoming: dict[str, Any]
     ) -> dict[str, Any]:
         merged = dict(incoming)
-        for key in ["llm.input_tokens", "llm.output_tokens", "llm.total_tokens"]:
+        for key in [
+            "llm.input_tokens",
+            "llm.output_tokens",
+            "llm.total_tokens",
+            "llm.reasoning_tokens",
+        ]:
             if key in merged and key in existing:
                 merged[key] = merged[key] + existing[key]
         for key in ["llm.cost.input", "llm.cost.output", "llm.cost.total"]:

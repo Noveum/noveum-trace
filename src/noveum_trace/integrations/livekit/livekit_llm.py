@@ -600,9 +600,23 @@ class _WrappedLLMStream:
         if not self._usage:
             return
 
-        attributes["llm.completion_tokens"] = self._usage.completion_tokens
-        attributes["llm.prompt_tokens"] = self._usage.prompt_tokens
-        attributes["llm.total_tokens"] = self._usage.total_tokens
+        completion_tokens = self._usage.completion_tokens
+        prompt_tokens = self._usage.prompt_tokens
+        total_tokens = self._usage.total_tokens
+        attributes["llm.completion_tokens"] = completion_tokens
+        attributes["llm.prompt_tokens"] = prompt_tokens
+        attributes["llm.total_tokens"] = total_tokens
+
+        # Newer plugins report thoughts in reasoning_tokens (and count them in
+        # completion_tokens). Older Gemini plugins show them only inside
+        # total_tokens; for OpenAI-style usage the difference is 0.
+        native_reasoning = getattr(self._usage, "reasoning_tokens", None)
+        if isinstance(native_reasoning, int) and native_reasoning > 0:
+            attributes["llm.reasoning_tokens"] = native_reasoning
+        elif total_tokens is not None:
+            attributes["llm.reasoning_tokens"] = max(
+                0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
+            )
 
         # Add optional cached token metrics
         if hasattr(self._usage, "prompt_cached_tokens"):
@@ -641,10 +655,19 @@ class _WrappedLLMStream:
             if not model or not isinstance(model, str):
                 model = LLM_MODEL_DEFAULT_VALUE
 
+            # Derived reasoning sits outside completion_tokens, so it is added to
+            # output; native reasoning is already inside completion.
+            native_reasoning = getattr(self._usage, "reasoning_tokens", None)
+            unreported_reasoning = (
+                0
+                if isinstance(native_reasoning, int) and native_reasoning > 0
+                else attributes.get("llm.reasoning_tokens", 0)
+            )
             cost_info = estimate_cost(
                 model=model,
                 input_tokens=self._usage.prompt_tokens,
-                output_tokens=self._usage.completion_tokens,
+                output_tokens=(self._usage.completion_tokens or 0)
+                + unreported_reasoning,
             )
 
             attributes["llm.cost.input"] = cost_info.get("input_cost", 0)
