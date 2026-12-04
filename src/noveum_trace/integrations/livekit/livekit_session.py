@@ -603,13 +603,17 @@ class _LiveKitTracingManager:
         # Newer plugins report thoughts in reasoning_tokens (and count them in
         # completion_tokens). Older Gemini plugins show them only inside
         # total_tokens; for OpenAI-style usage the difference is 0.
+        # Derived reasoning sits outside completion_tokens, so the cost estimate
+        # adds it to output; native reasoning is already inside completion.
+        unreported_reasoning = 0
         native_reasoning = getattr(metrics, "reasoning_tokens", None)
         if isinstance(native_reasoning, int) and native_reasoning > 0:
             llm_metrics["llm.reasoning_tokens"] = native_reasoning
         elif total_tokens is not None:
-            llm_metrics["llm.reasoning_tokens"] = max(
+            unreported_reasoning = max(
                 0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
             )
+            llm_metrics["llm.reasoning_tokens"] = unreported_reasoning
 
         metadata = getattr(metrics, "metadata", None)
         if metadata:
@@ -637,10 +641,12 @@ class _LiveKitTracingManager:
         if cancelled is not None:
             llm_metrics["llm.cancelled"] = cancelled
 
-        self._add_llm_cost_metrics(llm_metrics)
+        self._add_llm_cost_metrics(llm_metrics, unreported_reasoning)
         return llm_metrics
 
-    def _add_llm_cost_metrics(self, llm_metrics: dict[str, Any]) -> None:
+    def _add_llm_cost_metrics(
+        self, llm_metrics: dict[str, Any], unreported_reasoning: int = 0
+    ) -> None:
         if (
             llm_metrics.get("llm.model")
             and llm_metrics.get("llm.input_tokens") is not None
@@ -651,7 +657,8 @@ class _LiveKitTracingManager:
                 cost_info = estimate_cost(
                     llm_metrics["llm.model"],
                     input_tokens=llm_metrics.get("llm.input_tokens", 0),
-                    output_tokens=llm_metrics.get("llm.output_tokens", 0),
+                    output_tokens=llm_metrics.get("llm.output_tokens", 0)
+                    + unreported_reasoning,
                 )
                 llm_metrics["llm.cost.input"] = cost_info.get("input_cost", 0)
                 llm_metrics["llm.cost.output"] = cost_info.get("output_cost", 0)

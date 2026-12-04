@@ -644,6 +644,39 @@ class TestTokenMetrics:
 
         assert attributes["llm.reasoning_tokens"] == 126
 
+    @pytest.mark.parametrize(
+        ("completion_tokens", "reasoning_tokens", "expected_output"),
+        [
+            (18, None, 144),
+            (144, 126, 144),
+            (18, 0, 144),
+            (10, None, 10),
+        ],
+    )
+    def test_cost_estimate_bills_reasoning_once(
+        self, wrapped_stream, completion_tokens, reasoning_tokens, expected_output
+    ):
+        """Derived reasoning is added to output for cost; native reasoning is not."""
+        fields = {
+            "completion_tokens": completion_tokens,
+            "prompt_tokens": 18,
+            "total_tokens": 18 + expected_output,
+        }
+        if reasoning_tokens is not None:
+            fields["reasoning_tokens"] = reasoning_tokens
+        wrapped_stream._usage = Mock(spec=[], **fields)
+        attributes = {"llm.model": "gemini-3.8-flash"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        with patch(
+            "noveum_trace.utils.llm_utils.estimate_cost",
+            return_value={"input_cost": 0, "output_cost": 0, "total_cost": 0},
+        ) as estimate:
+            wrapped_stream._add_cost_metrics(attributes)
+
+        assert estimate.call_args.kwargs["output_tokens"] == expected_output
+        assert estimate.call_args.kwargs["input_tokens"] == 18
+
     def test_no_token_attributes_without_usage(self, wrapped_stream):
         """Nothing is written when no usage was captured."""
         wrapped_stream._usage = None

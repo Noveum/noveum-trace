@@ -2004,6 +2004,43 @@ class TestBuildLLMMetrics:
 
         assert result["llm.reasoning_tokens"] == 126
 
+    @pytest.mark.parametrize(
+        ("completion_tokens", "reasoning_tokens", "expected_output"),
+        [
+            (18, None, 144),
+            (144, 126, 144),
+            (18, 0, 144),
+            (10, None, 10),
+        ],
+    )
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_cost_estimate_bills_reasoning_once(
+        self,
+        mock_session: Mock,
+        completion_tokens: int,
+        reasoning_tokens: Any,
+        expected_output: int,
+    ) -> None:
+        """Derived reasoning is added to output for cost; native reasoning is not."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        fields: dict[str, Any] = {
+            "prompt_tokens": 18,
+            "completion_tokens": completion_tokens,
+            "total_tokens": 18 + expected_output,
+            "metadata": Mock(model_name="gemini-3.8-flash", model_provider=None),
+        }
+        if reasoning_tokens is not None:
+            fields["reasoning_tokens"] = reasoning_tokens
+
+        with patch(
+            "noveum_trace.utils.llm_utils.estimate_cost",
+            return_value={"input_cost": 0, "output_cost": 0, "total_cost": 0},
+        ) as estimate:
+            manager._build_llm_metrics(self._metrics(**fields))
+
+        assert estimate.call_args.kwargs["output_tokens"] == expected_output
+        assert estimate.call_args.kwargs["input_tokens"] == 18
+
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
     def test_merge_sums_reasoning_tokens(self, mock_session: Mock) -> None:
         """A speech with a tool call keeps reasoning from every request."""
