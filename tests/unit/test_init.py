@@ -157,7 +157,7 @@ class TestInitIntegrationFlags:
     """``integrations_config`` switches call the matching integration setup."""
 
     LLAMAINDEX = "noveum_trace.integrations.llamaindex"
-    OPENAI_AGENTS = "noveum_trace.integrations.openai_agents"
+    OPENAI_AGENTS = "noveum_trace.integrations.openai_agents.processor"
 
     def _reset_state(self):
         with noveum_trace._client_lock:
@@ -170,10 +170,17 @@ class TestInitIntegrationFlags:
     def teardown_method(self):
         self._reset_state()
 
-    def _fake_module(self, setup_name, setup):
+    def _fake_module(self, setup_name, setup, **attrs):
         module = types.ModuleType("fake_integration")
         setattr(module, setup_name, setup)
+        for key, value in attrs.items():
+            setattr(module, key, value)
         return module
+
+    def _fake_agents(self, setup, available=True):
+        return self._fake_module(
+            "setup_openai_agents_tracing", setup, OPENAI_AGENTS_AVAILABLE=available
+        )
 
     def _init(self, integrations):
         with patch.dict("os.environ", {}, clear=True):
@@ -201,8 +208,7 @@ class TestInitIntegrationFlags:
 
     def test_enabled_openai_calls_agents_setup(self):
         setup = MagicMock()
-        fake = self._fake_module("setup_openai_agents_tracing", setup)
-        with patch.dict(sys.modules, {self.OPENAI_AGENTS: fake}):
+        with patch.dict(sys.modules, {self.OPENAI_AGENTS: self._fake_agents(setup)}):
             self._init({"openai": {"enabled": "true", "replace_processors": True}})
 
         setup.assert_called_once_with(replace_processors=True)
@@ -211,9 +217,7 @@ class TestInitIntegrationFlags:
         llama, agents = MagicMock(), MagicMock()
         fakes = {
             self.LLAMAINDEX: self._fake_module("setup_llamaindex_tracing", llama),
-            self.OPENAI_AGENTS: self._fake_module(
-                "setup_openai_agents_tracing", agents
-            ),
+            self.OPENAI_AGENTS: self._fake_agents(agents),
         }
         with patch.dict(sys.modules, fakes):
             self._init({"llamaindex": {"enabled": False}})
@@ -236,6 +240,22 @@ class TestInitIntegrationFlags:
             with pytest.raises(ImportError, match=r"noveum-trace\[llamaindex\]"):
                 self._init({"llamaindex": {"enabled": True}})
 
+        assert not noveum_trace.is_initialized()
+
+    def test_missing_agents_library_stops_before_any_setup_runs(self):
+        llama, agents = MagicMock(), MagicMock()
+        fakes = {
+            self.LLAMAINDEX: self._fake_module("setup_llamaindex_tracing", llama),
+            self.OPENAI_AGENTS: self._fake_agents(agents, available=False),
+        }
+        with patch.dict(sys.modules, fakes):
+            with pytest.raises(ImportError, match=r"noveum-trace\[openai-agents\]"):
+                self._init(
+                    {"llamaindex": {"enabled": True}, "openai": {"enabled": True}}
+                )
+
+        llama.assert_not_called()
+        agents.assert_not_called()
         assert not noveum_trace.is_initialized()
 
     @pytest.mark.parametrize(

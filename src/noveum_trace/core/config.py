@@ -318,6 +318,7 @@ class Config:
                 self.integrations.is_enabled("anthropic")
             ),
         }
+        # Raise on non-mapping switches before the client starts.
         for wired in ("llamaindex", "openai"):
             self.integrations.is_enabled(wired)
         for name, is_set in unsupported.items():

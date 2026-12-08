@@ -125,37 +125,50 @@ from noveum_trace.utils.exceptions import (
 _client: Optional[NoveumClient] = None
 _client_lock = threading.Lock()
 
-# Switch name -> (module, setup function, pip extra)
+# Switch name -> (module, setup function, pip extra, availability flag or None)
 _WIRED_INTEGRATIONS = {
     "llamaindex": (
         "noveum_trace.integrations.llamaindex",
         "setup_llamaindex_tracing",
         "llamaindex",
+        None,
     ),
     "openai": (
-        "noveum_trace.integrations.openai_agents",
+        "noveum_trace.integrations.openai_agents.processor",
         "setup_openai_agents_tracing",
         "openai-agents",
+        "OPENAI_AGENTS_AVAILABLE",
     ),
 }
 
 
 def _setup_enabled_integrations() -> None:
     integrations = get_config().integrations
-    for name, (module_name, setup_name, extra) in _WIRED_INTEGRATIONS.items():
+    # Check all enabled integrations before running any setup: setups attach
+    # global handlers that shutdown() cannot remove.
+    setups = []
+    for name, (module_name, setup_name, extra, flag) in _WIRED_INTEGRATIONS.items():
         if not integrations.is_enabled(name):
             continue
+        hint = f'Install with: pip install "noveum-trace[{extra}]"'
         try:
             module = importlib.import_module(module_name)
         except ImportError as exc:
             raise ImportError(
-                f"integrations.{name} is enabled but its package is not installed. "
-                f'Install with: pip install "noveum-trace[{extra}]"'
+                f"integrations.{name} is enabled but its package is not installed "
+                f"or is an incompatible version ({exc}). {hint}"
             ) from exc
+        if flag is not None and not getattr(module, flag):
+            raise ImportError(
+                f"integrations.{name} is enabled but its package is not installed. "
+                f"{hint}"
+            )
         options = {
             k: v for k, v in getattr(integrations, name).items() if k != "enabled"
         }
-        getattr(module, setup_name)(**options)
+        setups.append((getattr(module, setup_name), options))
+    for setup, options in setups:
+        setup(**options)
 
 
 def init(
