@@ -153,9 +153,11 @@ def test_process_chain_inputs_outputs_message_list_vs_scalar_and_empty():
 
     # A non-empty list whose first element is NOT a message is stringified
     # wholesale (only the first element is inspected for message-ness).
-    mixed = process_chain_inputs_outputs({"y": ["hello", HumanMessage("hi")]})
+    # Reuse one message: newer langchain-core gives each message a random id.
+    msg = HumanMessage("hi")
+    mixed = process_chain_inputs_outputs({"y": ["hello", msg]})
     assert set(mixed.keys()) == {"y"}
-    assert mixed["y"] == str(["hello", HumanMessage("hi")])
+    assert mixed["y"] == str(["hello", msg])
 
 
 def test_extract_images_from_messages_dict_string_url_and_dedup():
