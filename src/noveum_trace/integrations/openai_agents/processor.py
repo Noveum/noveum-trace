@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import warnings
 from typing import Any, Optional
 
 from noveum_trace.integrations._common import (
@@ -655,6 +656,21 @@ class NoveumTraceProcessor(TracingProcessor):
             logger.debug("flush failed: %s", exc)
 
 
+_registered_processor: Optional[NoveumTraceProcessor] = None
+_setup_lock = threading.Lock()
+
+
+def _still_registered(processor: NoveumTraceProcessor) -> bool:
+    """False if something has since replaced the Agents SDK's processor list."""
+    try:
+        from agents.tracing import get_trace_provider
+
+        registered = get_trace_provider()._multi_processor._processors
+    except Exception:  # private layout changed: trust what we remembered
+        return True
+    return processor in registered
+
+
 def setup_openai_agents_tracing(
     *,
     replace_processors: bool = False,
@@ -674,13 +690,16 @@ def setup_openai_agents_tracing(
         **kwargs: Forwarded to :class:`NoveumTraceProcessor` (capture flags, etc.).
 
     Returns:
-        The registered :class:`NoveumTraceProcessor`.
+        The registered :class:`NoveumTraceProcessor`. If one this function
+        registered is still registered, it is reused with a warning
+        (re-applying ``replace_processors``).
 
     Raises:
         ImportError: If ``openai-agents`` is not installed.
         TypeError: If ``api_key`` / ``project`` are passed (configure those via
             ``noveum_trace.init(...)``).
     """
+    global _registered_processor
     if not OPENAI_AGENTS_AVAILABLE:
         raise ImportError(
             "openai-agents is not installed. Install with: "
@@ -694,12 +713,27 @@ def setup_openai_agents_tracing(
                 "global client; the processor always uses get_client()."
             )
 
-    processor = NoveumTraceProcessor(**kwargs)
-
     from agents import add_trace_processor, set_trace_processors
 
-    if replace_processors:
-        set_trace_processors([processor])
-    else:
-        add_trace_processor(processor)
-    return processor
+    with _setup_lock:
+        # A second setup (init() switch plus a manual call) would record every span twice.
+        existing = _registered_processor
+        if existing is not None and _still_registered(existing):
+            # warnings, not logger: SDK loggers are silenced below ERROR.
+            warnings.warn(
+                "Noveum OpenAI Agents tracing is already set up; reusing the "
+                "existing processor and ignoring this call's capture options.",
+                UserWarning,
+                stacklevel=2,
+            )
+            if replace_processors:
+                set_trace_processors([existing])
+            return existing
+
+        processor = NoveumTraceProcessor(**kwargs)
+        if replace_processors:
+            set_trace_processors([processor])
+        else:
+            add_trace_processor(processor)
+        _registered_processor = processor
+        return processor

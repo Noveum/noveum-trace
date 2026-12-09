@@ -347,6 +347,37 @@ class TestSetup:
         dispatcher.add_span_handler.assert_called_once()
         dispatcher.add_event_handler.assert_called_once()
 
+    def test_second_setup_on_same_dispatcher_warns_and_adds_nothing(self) -> None:
+        dispatcher = MagicMock()
+        dispatcher.span_handlers = []
+        dispatcher.add_span_handler.side_effect = dispatcher.span_handlers.append
+        first = setup_llamaindex_tracing(client=_make_client(), dispatcher=dispatcher)
+        with pytest.warns(UserWarning, match="ignoring this call's options"):
+            second = setup_llamaindex_tracing(
+                client=_make_client(), dispatcher=dispatcher, capture_outputs=False
+            )
+        assert second is first
+        dispatcher.add_span_handler.assert_called_once()
+        dispatcher.add_event_handler.assert_called_once()
+
+    def test_setup_on_child_sees_handler_on_parent_dispatcher(self) -> None:
+        from llama_index.core.instrumentation import get_dispatcher
+
+        root = get_dispatcher()
+        child = get_dispatcher("noveum_test_child")
+        before = list(root.span_handlers), list(root.event_handlers)
+        try:
+            first = setup_llamaindex_tracing(client=_make_client())
+            with pytest.warns(UserWarning):
+                second = setup_llamaindex_tracing(
+                    client=_make_client(), dispatcher=child
+                )
+            assert second is first
+            assert child.span_handlers == []
+        finally:
+            root.span_handlers[:] = before[0]
+            root.event_handlers[:] = before[1]
+
     def test_setup_requires_initialization(self, monkeypatch) -> None:
         import noveum_trace
 

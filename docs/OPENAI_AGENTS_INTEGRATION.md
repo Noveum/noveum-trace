@@ -70,6 +70,30 @@ OpenAI's own trace upload):
 setup_openai_agents_tracing(replace_processors=True)
 ```
 
+### Or turn it on from `init()`
+
+`init()` can call `setup_openai_agents_tracing()` for you. Any other keys are
+passed to it as options:
+
+```python
+noveum_trace.init(
+    project="my-project",
+    api_key="...",
+    integrations_config={"openai": {"enabled": True, "replace_processors": True}},
+)
+```
+
+The switch is named `openai` but only covers the OpenAI Agents SDK, not plain
+`openai` client calls. It also works from a `noveum-trace.yaml` file. If
+`openai-agents` is not installed or setup fails, `init()` warns and carries on
+without it.
+
+> **Use one or the other, not both.** If the switch is on, remove your own
+> `setup_openai_agents_tracing()` call and any `add_trace_processor(NoveumTraceProcessor())`.
+> A second `setup_openai_agents_tracing()` call reuses the existing processor and
+> warns that its capture options are ignored. A manual `add_trace_processor(...)` is not
+> detected, so every span would be recorded twice.
+
 ## Processor options and privacy
 
 All options are accepted by `NoveumTraceProcessor(...)` and

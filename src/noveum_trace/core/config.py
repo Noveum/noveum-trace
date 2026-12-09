@@ -312,15 +312,7 @@ class Config:
             "security.data_residency (a platform setting)": self.security.data_residency,
             "tracing.capture_errors=False": not self.tracing.capture_errors,
             "tracing.capture_performance": self.tracing.capture_performance,
-            "integrations.langchain (pass NoveumTraceCallbackHandler to your "
-            "LangChain calls instead)": self.integrations.is_enabled("langchain"),
-            "integrations.anthropic (there is no anthropic integration yet)": (
-                self.integrations.is_enabled("anthropic")
-            ),
         }
-        # Raise on non-mapping switches before the client starts.
-        for wired in ("llamaindex", "openai"):
-            self.integrations.is_enabled(wired)
         for name, is_set in unsupported.items():
             if is_set:
                 raise ConfigurationError(

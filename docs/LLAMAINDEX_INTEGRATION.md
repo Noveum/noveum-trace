@@ -53,6 +53,29 @@ noveum_trace.shutdown()  # release SDK resources at application termination
 LlamaIndex activity is traced. Each top-level operation (e.g. a query) opens a new
 Noveum trace; nested operations become child spans under it.
 
+### Or turn it on from `init()`
+
+Instead of step 2, you can let `init()` call `setup_llamaindex_tracing()` for you.
+Any other keys are passed to it as options:
+
+```python
+noveum_trace.init(
+    project="my-project",
+    api_key="...",
+    integrations_config={
+        "llamaindex": {"enabled": True, "capture_embedding_chunks": True}
+    },
+)
+```
+
+The same switch works from a `noveum-trace.yaml` file. If LlamaIndex is not
+installed or setup fails, `init()` warns and carries on without it.
+
+> **Use one or the other, not both.** If the switch is on, remove your own
+> `setup_llamaindex_tracing()` call. A second call adds no handlers (also when
+> the first one is on a parent dispatcher) and warns that its options are
+> ignored, so only the first set of options takes effect.
+
 ## What gets traced
 
 | LlamaIndex activity | Noveum span type | Key attributes |

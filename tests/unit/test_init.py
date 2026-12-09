@@ -13,7 +13,6 @@ import pytest
 
 import noveum_trace
 from noveum_trace.core import config as config_module
-from noveum_trace.utils.exceptions import ConfigurationError
 
 
 class TestInitLiveKitImports:
@@ -226,48 +225,64 @@ class TestInitIntegrationFlags:
         agents.assert_not_called()
         assert noveum_trace.is_initialized()
 
-    def test_failed_setup_rolls_back_init(self):
-        setup = MagicMock(side_effect=RuntimeError("boom"))
-        fake = self._fake_module("setup_llamaindex_tracing", setup)
-        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
-            with pytest.raises(RuntimeError, match="boom"):
-                self._init({"llamaindex": {"enabled": True}})
-
-        assert not noveum_trace.is_initialized()
-
-    def test_missing_package_names_the_extra_and_rolls_back(self):
-        with patch.dict(sys.modules, {self.LLAMAINDEX: None}):
-            with pytest.raises(ImportError, match=r"noveum-trace\[llamaindex\]"):
-                self._init({"llamaindex": {"enabled": True}})
-
-        assert not noveum_trace.is_initialized()
-
-    def test_missing_agents_library_stops_before_any_setup_runs(self):
-        llama, agents = MagicMock(), MagicMock()
+    def test_failed_setup_warns_and_keeps_sdk_running(self):
+        llama = MagicMock(side_effect=RuntimeError("boom"))
+        agents = MagicMock()
         fakes = {
             self.LLAMAINDEX: self._fake_module("setup_llamaindex_tracing", llama),
-            self.OPENAI_AGENTS: self._fake_agents(agents, available=False),
+            self.OPENAI_AGENTS: self._fake_agents(agents),
         }
         with patch.dict(sys.modules, fakes):
-            with pytest.raises(ImportError, match=r"noveum-trace\[openai-agents\]"):
+            with pytest.warns(UserWarning, match="integrations.llamaindex.*boom"):
                 self._init(
                     {"llamaindex": {"enabled": True}, "openai": {"enabled": True}}
                 )
 
-        llama.assert_not_called()
+        agents.assert_called_once_with()
+        assert noveum_trace.is_initialized()
+
+    def test_missing_package_warns_with_the_extra(self):
+        with patch.dict(sys.modules, {self.LLAMAINDEX: None}):
+            with pytest.warns(UserWarning, match=r"noveum-trace\[llamaindex\]"):
+                self._init({"llamaindex": {"enabled": True}})
+
+        assert noveum_trace.is_initialized()
+
+    def test_missing_agents_library_warns_and_skips_setup(self):
+        agents = MagicMock()
+        fake = self._fake_agents(agents, available=False)
+        with patch.dict(sys.modules, {self.OPENAI_AGENTS: fake}):
+            with pytest.warns(UserWarning, match=r"noveum-trace\[openai-agents\]"):
+                self._init({"openai": {"enabled": True}})
+
         agents.assert_not_called()
-        assert not noveum_trace.is_initialized()
+        assert noveum_trace.is_initialized()
 
     @pytest.mark.parametrize(
         "name, hint",
         [("langchain", "NoveumTraceCallbackHandler"), ("anthropic", "anthropic")],
     )
-    def test_unwired_switch_is_refused_before_client_starts(self, name, hint):
-        with pytest.raises(ConfigurationError, match=hint):
+    def test_unwired_switch_warns_and_keeps_sdk_running(self, name, hint):
+        with pytest.warns(UserWarning, match=hint):
             self._init({name: {"enabled": True}})
 
-        assert not noveum_trace.is_initialized()
+        assert noveum_trace.is_initialized()
 
-    def test_switch_that_is_not_a_mapping_is_refused(self):
-        with pytest.raises(ConfigurationError, match="integrations.llamaindex"):
+    def test_unwired_switch_in_config_file_does_not_break_plain_init(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "noveum-trace.yaml").write_text(
+            "integrations:\n  langchain:\n    enabled: true\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        with pytest.warns(UserWarning, match="integrations.langchain"):
+            with patch.dict("os.environ", {}, clear=True):
+                noveum_trace.init(project="test-project", api_key="test-key")
+
+        assert noveum_trace.is_initialized()
+
+    def test_switch_that_is_not_a_mapping_warns(self):
+        with pytest.warns(UserWarning, match="integrations.llamaindex"):
             self._init({"llamaindex": True})
+
+        assert noveum_trace.is_initialized()

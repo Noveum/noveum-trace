@@ -18,6 +18,8 @@ Register both on the root dispatcher with :func:`setup_llamaindex_tracing`.
 from __future__ import annotations
 
 import logging
+import threading
+import warnings
 from typing import Any, Optional
 
 from llama_index.core.instrumentation import get_dispatcher
@@ -564,6 +566,26 @@ class NoveumLlamaIndexEventHandler(BaseEventHandler):
             attrs[C.ATTR_RERANK_OUTPUT_NODES] = serialize_nodes(nodes)
 
 
+_setup_lock = threading.Lock()
+
+
+def _reachable_span_handlers(dispatcher: Any) -> list[Any]:
+    """Span handlers that receive this dispatcher's events, including its parents'."""
+    handlers: list[Any] = []
+    current = dispatcher
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        handlers.extend(getattr(current, "span_handlers", None) or [])
+        if getattr(current, "propagate", False) is not True:
+            break
+        parents = getattr(getattr(current, "manager", None), "dispatchers", None)
+        if not isinstance(parents, dict):
+            break
+        current = parents.get(getattr(current, "parent_name", ""))
+    return handlers
+
+
 def setup_llamaindex_tracing(
     client: Any = None,
     *,
@@ -606,7 +628,9 @@ def setup_llamaindex_tracing(
             (``get_dispatcher()``).
 
     Returns:
-        The registered :class:`NoveumLlamaIndexSpanHandler`.
+        The registered :class:`NoveumLlamaIndexSpanHandler`. If one already
+        receives this dispatcher's events (on it or a parent), that one is
+        returned with a warning and nothing is added.
 
     Raises:
         RuntimeError: If ``noveum_trace.init()`` has not been called and no
@@ -626,19 +650,32 @@ def setup_llamaindex_tracing(
                 "before setup_llamaindex_tracing() (or pass an explicit client=)."
             )
 
-    span_handler = NoveumLlamaIndexSpanHandler(
-        client=client,
-        trace_name_prefix=trace_name_prefix,
-    )
-    event_handler = NoveumLlamaIndexEventHandler(
-        span_handler=span_handler,
-        capture_inputs=capture_inputs,
-        capture_outputs=capture_outputs,
-        capture_llm_messages=capture_llm_messages,
-        capture_cost=capture_cost,
-        capture_embedding_chunks=capture_embedding_chunks,
-    )
     target = dispatcher if dispatcher is not None else get_dispatcher()
-    target.add_span_handler(span_handler)
-    target.add_event_handler(event_handler)
-    return span_handler
+    with _setup_lock:
+        # A second setup (init() switch plus a manual call) would record every span twice.
+        for existing in _reachable_span_handlers(target):
+            if isinstance(existing, NoveumLlamaIndexSpanHandler):
+                # warnings, not logger: SDK loggers are silenced below ERROR.
+                warnings.warn(
+                    "Noveum LlamaIndex tracing is already set up for this dispatcher; "
+                    "keeping the existing handlers and ignoring this call's options.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return existing
+
+        span_handler = NoveumLlamaIndexSpanHandler(
+            client=client,
+            trace_name_prefix=trace_name_prefix,
+        )
+        event_handler = NoveumLlamaIndexEventHandler(
+            span_handler=span_handler,
+            capture_inputs=capture_inputs,
+            capture_outputs=capture_outputs,
+            capture_llm_messages=capture_llm_messages,
+            capture_cost=capture_cost,
+            capture_embedding_chunks=capture_embedding_chunks,
+        )
+        target.add_span_handler(span_handler)
+        target.add_event_handler(event_handler)
+        return span_handler

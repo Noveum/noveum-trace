@@ -9,6 +9,7 @@ optional ``openai-agents`` dependency installed.
 from __future__ import annotations
 
 import sys
+import types
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -395,6 +396,53 @@ class TestErrorsAndLifecycle:
 
 
 class TestSetupFactory:
+    @pytest.fixture
+    def fake_agents(self, monkeypatch):
+        # Mirrors the Agents SDK: one provider holding a tuple of processors.
+        multi = SimpleNamespace(_processors=())
+        provider = SimpleNamespace(_multi_processor=multi)
+
+        def add(p):
+            multi._processors += (p,)
+
+        def set_all(ps):
+            multi._processors = tuple(ps)
+
+        agents = types.ModuleType("agents")
+        agents.add_trace_processor = MagicMock(side_effect=add)
+        agents.set_trace_processors = MagicMock(side_effect=set_all)
+        tracing = types.ModuleType("agents.tracing")
+        tracing.get_trace_provider = lambda: provider
+        agents.tracing = tracing
+        monkeypatch.setitem(sys.modules, "agents", agents)
+        monkeypatch.setitem(sys.modules, "agents.tracing", tracing)
+        monkeypatch.setattr(processor_module, "OPENAI_AGENTS_AVAILABLE", True)
+        monkeypatch.setattr(processor_module, "_registered_processor", None)
+        return agents
+
+    def test_second_setup_warns_and_reuses_the_processor(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing()
+        with pytest.warns(UserWarning, match="ignoring this call's capture options"):
+            second = setup_openai_agents_tracing(capture_outputs=False)
+        assert second is first
+        fake_agents.add_trace_processor.assert_called_once_with(first)
+
+    def test_second_setup_still_applies_replace_processors(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing()
+        with pytest.warns(UserWarning):
+            setup_openai_agents_tracing(replace_processors=True)
+        fake_agents.add_trace_processor.assert_called_once_with(first)
+        fake_agents.set_trace_processors.assert_called_once_with([first])
+
+    def test_setup_registers_again_after_processors_were_replaced(
+        self, fake_agents
+    ) -> None:
+        first = setup_openai_agents_tracing()
+        fake_agents.set_trace_processors([])  # e.g. another library took over
+        second = setup_openai_agents_tracing()
+        assert second is not first
+        assert fake_agents.add_trace_processor.call_count == 2
+
     def test_setup_rejects_api_key(self) -> None:
         if processor_module.OPENAI_AGENTS_AVAILABLE:
             with pytest.raises(TypeError):

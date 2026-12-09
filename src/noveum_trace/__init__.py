@@ -142,33 +142,53 @@ _WIRED_INTEGRATIONS = {
 }
 
 
+# Switches with nothing to set up -> what to do instead
+_UNWIRED_INTEGRATIONS = {
+    "langchain": "pass NoveumTraceCallbackHandler to your LangChain calls instead",
+    "anthropic": "there is no anthropic integration yet",
+}
+
+
+def _warn_integration_skipped(name: str, reason: str) -> None:
+    # stacklevel 4 points at the caller's init() line.
+    warnings.warn(
+        f"integrations.{name} was not turned on: {reason}", UserWarning, stacklevel=4
+    )
+
+
 def _setup_enabled_integrations() -> None:
+    # Warn and skip on any problem: an integration switch must not stop the app.
     integrations = get_config().integrations
-    # Check all enabled integrations before running any setup: setups attach
-    # global handlers that shutdown() cannot remove.
-    setups = []
-    for name, (module_name, setup_name, extra, flag) in _WIRED_INTEGRATIONS.items():
-        if not integrations.is_enabled(name):
+    for name in (*_UNWIRED_INTEGRATIONS, *_WIRED_INTEGRATIONS):
+        try:
+            enabled = integrations.is_enabled(name)
+        except ConfigurationError as exc:
+            _warn_integration_skipped(name, str(exc))
             continue
-        hint = f'Install with: pip install "noveum-trace[{extra}]"'
+        if not enabled:
+            continue
+        if name in _UNWIRED_INTEGRATIONS:
+            _warn_integration_skipped(name, _UNWIRED_INTEGRATIONS[name])
+            continue
+        module_name, setup_name, extra, flag = _WIRED_INTEGRATIONS[name]
+        hint = f'install with: pip install "noveum-trace[{extra}]"'
         try:
             module = importlib.import_module(module_name)
         except ImportError as exc:
-            raise ImportError(
-                f"integrations.{name} is enabled but its package is not installed "
-                f"or is an incompatible version ({exc}). {hint}"
-            ) from exc
-        if flag is not None and not getattr(module, flag):
-            raise ImportError(
-                f"integrations.{name} is enabled but its package is not installed. "
-                f"{hint}"
+            _warn_integration_skipped(
+                name, f"its package is missing or incompatible ({exc}); {hint}"
             )
+            continue
+        if flag is not None and not getattr(module, flag):
+            _warn_integration_skipped(name, f"its package is not installed; {hint}")
+            continue
         options = {
             k: v for k, v in getattr(integrations, name).items() if k != "enabled"
         }
-        setups.append((getattr(module, setup_name), options))
-    for setup, options in setups:
-        setup(**options)
+        try:
+            getattr(module, setup_name)(**options)
+        except Exception as exc:
+            _warn_integration_skipped(name, f"{setup_name}() failed: {exc!r}")
 
 
 def init(
@@ -211,7 +231,9 @@ def init(
                    setup_openai_agents_tracing() (OpenAI Agents SDK only). Other
                    keys are passed to that function, e.g.
                    {"llamaindex": {"enabled": True, "capture_embedding_chunks": True}}.
-                   "langchain" and "anthropic" cannot be enabled.
+                   An integration that cannot be turned on (package missing,
+                   setup error, or "langchain"/"anthropic") is skipped with a
+                   warning; init() still succeeds.
 
     Example:
         >>> import noveum_trace
@@ -366,11 +388,7 @@ def init(
                 raise
 
     # Outside the lock: integration setups call is_initialized(), which takes it.
-    try:
-        _setup_enabled_integrations()
-    except Exception:
-        shutdown()
-        raise
+    _setup_enabled_integrations()
 
 
 def shutdown() -> None:
