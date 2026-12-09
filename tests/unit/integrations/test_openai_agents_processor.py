@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import types
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -420,16 +421,47 @@ class TestSetupFactory:
         monkeypatch.setattr(processor_module, "_registered_processor", None)
         return agents
 
-    def test_second_setup_warns_and_reuses_the_processor(self, fake_agents) -> None:
+    def test_second_setup_narrows_capture_quietly(self, fake_agents) -> None:
         first = setup_openai_agents_tracing()
-        with pytest.warns(UserWarning, match="ignoring this call's capture options"):
-            second = setup_openai_agents_tracing(capture_outputs=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            second = setup_openai_agents_tracing(
+                capture_inputs=False,
+                capture_outputs=False,
+                capture_llm_messages=False,
+            )
         assert second is first
         fake_agents.add_trace_processor.assert_called_once_with(first)
+        assert not first.capture_inputs
+        assert not first.capture_outputs
+        assert not first.capture_llm_messages
+        assert first.capture_cost  # not mentioned, so unchanged
+
+    def test_second_setup_never_widens_capture(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing(capture_outputs=False)
+        with pytest.warns(UserWarning, match="not applied: capture_outputs"):
+            setup_openai_agents_tracing(capture_outputs=True)
+        assert not first.capture_outputs
+
+    def test_repeat_setup_is_quiet_and_keeps_earlier_narrowing(
+        self, fake_agents
+    ) -> None:
+        first = setup_openai_agents_tracing(capture_outputs=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            setup_openai_agents_tracing(capture_outputs=False)
+            setup_openai_agents_tracing()  # e.g. init() again with the switch on
+        assert not first.capture_outputs
+
+    def test_second_setup_rejects_unknown_option(self, fake_agents) -> None:
+        setup_openai_agents_tracing()
+        with pytest.raises(TypeError, match="capture_ouputs"):
+            setup_openai_agents_tracing(capture_ouputs=False)
 
     def test_second_setup_still_applies_replace_processors(self, fake_agents) -> None:
         first = setup_openai_agents_tracing()
-        with pytest.warns(UserWarning):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             setup_openai_agents_tracing(replace_processors=True)
         fake_agents.add_trace_processor.assert_called_once_with(first)
         fake_agents.set_trace_processors.assert_called_once_with([first])

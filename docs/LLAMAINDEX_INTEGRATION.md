@@ -71,10 +71,14 @@ noveum_trace.init(
 The same switch works from a `noveum-trace.yaml` file. If LlamaIndex is not
 installed or setup fails, `init()` warns and carries on without it.
 
-> **Use one or the other, not both.** If the switch is on, remove your own
-> `setup_llamaindex_tracing()` call. A second call adds no handlers (also when
-> the first one is on a parent dispatcher) and warns that its options are
-> ignored, so only the first set of options takes effect.
+> **Prefer one or the other.** If both run, the second call adds no handlers
+> (also when the first one is on a parent dispatcher). It can only turn capture
+> **off**: any `capture_*` option it sets to `False` is applied to the existing
+> handlers, options it does not pass stay as they are, and asking to turn
+> capture on is refused with a warning. So a manual
+> `setup_llamaindex_tracing(capture_outputs=False)` still keeps outputs out of
+> traces when the switch is also on. Calling `init()` again after `shutdown()`
+> reuses the existing handlers without a warning.
 
 ## What gets traced
 

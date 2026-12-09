@@ -31,6 +31,7 @@ from noveum_trace.integrations._common import (
     estimate_cost_safe,
     extract_usage_tokens,
     finish_span,
+    narrow_capture,
     safe_serialize,
     set_span_attributes,
     stringify,
@@ -658,6 +659,14 @@ class NoveumTraceProcessor(TracingProcessor):
 
 _registered_processor: Optional[NoveumTraceProcessor] = None
 _setup_lock = threading.Lock()
+_CAPTURE_FLAGS = (
+    "capture_inputs",
+    "capture_outputs",
+    "capture_llm_messages",
+    "capture_tool_schemas",
+    "capture_trace_metadata",
+    "capture_cost",
+)
 
 
 def _still_registered(processor: NoveumTraceProcessor) -> bool:
@@ -691,8 +700,10 @@ def setup_openai_agents_tracing(
 
     Returns:
         The registered :class:`NoveumTraceProcessor`. If one this function
-        registered is still registered, it is reused with a warning
-        (re-applying ``replace_processors``).
+        registered is still registered, it is reused: any ``capture_*`` option
+        this call sets to ``False`` is turned off on it, options not passed are
+        left as they are, and ``replace_processors`` is re-applied. A second
+        call never turns capture on; asking to warns.
 
     Raises:
         ImportError: If ``openai-agents`` is not installed.
@@ -719,13 +730,30 @@ def setup_openai_agents_tracing(
         # A second setup (init() switch plus a manual call) would record every span twice.
         existing = _registered_processor
         if existing is not None and _still_registered(existing):
-            # warnings, not logger: SDK loggers are silenced below ERROR.
-            warnings.warn(
-                "Noveum OpenAI Agents tracing is already set up; reusing the "
-                "existing processor and ignoring this call's capture options.",
-                UserWarning,
-                stacklevel=2,
+            unknown = (
+                set(kwargs) - set(_CAPTURE_FLAGS) - {"client", "trace_name_prefix"}
             )
+            if unknown:
+                raise TypeError(
+                    "setup_openai_agents_tracing() got unexpected options: "
+                    f"{sorted(unknown)}"
+                )
+            # Only options actually passed count; the rest are left as they are.
+            requested = {k: kwargs[k] for k in _CAPTURE_FLAGS if k in kwargs}
+            refused = narrow_capture(existing, requested)
+            if kwargs.get("client") not in (None, existing._injected_client):
+                refused.append("client")
+            prefix = kwargs.get("trace_name_prefix", existing._trace_name_prefix)
+            if prefix != existing._trace_name_prefix:
+                refused.append("trace_name_prefix")
+            if refused:
+                # warnings, not logger: SDK loggers are silenced below ERROR.
+                warnings.warn(
+                    "Noveum OpenAI Agents tracing is already set up. A second setup "
+                    f"can only turn capture off; not applied: {', '.join(refused)}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             if replace_processors:
                 set_trace_processors([existing])
             return existing

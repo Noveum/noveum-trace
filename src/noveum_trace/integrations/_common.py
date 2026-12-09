@@ -24,6 +24,7 @@ __all__ = [
     "estimate_cost_safe",
     "extract_usage_tokens",
     "finish_span",
+    "narrow_capture",
     "probe",
     "safe_serialize",
     "set_span_attributes",
@@ -359,3 +360,21 @@ def estimate_cost_safe(
     except Exception as exc:
         logger.debug("estimate_cost_safe failed for model=%s: %s", model, exc)
         return {}
+
+
+def narrow_capture(handler: Any, requested: dict[str, bool]) -> list[str]:
+    """
+    Turn off on ``handler`` every capture flag ``requested`` turns off.
+
+    Returns the flags ``requested`` turns on that are off on ``handler``: a repeat
+    setup may reduce capture but never widen it. With no handler, nothing changes.
+    """
+    if handler is None:
+        return [name for name, want in requested.items() if want]
+    refused = [
+        name for name, want in requested.items() if want and not getattr(handler, name)
+    ]
+    for name, want in requested.items():
+        if not want:
+            setattr(handler, name, False)
+    return refused

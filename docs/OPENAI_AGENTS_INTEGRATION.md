@@ -88,11 +88,13 @@ The switch is named `openai` but only covers the OpenAI Agents SDK, not plain
 `openai-agents` is not installed or setup fails, `init()` warns and carries on
 without it.
 
-> **Use one or the other, not both.** If the switch is on, remove your own
-> `setup_openai_agents_tracing()` call and any `add_trace_processor(NoveumTraceProcessor())`.
-> A second `setup_openai_agents_tracing()` call reuses the existing processor and
-> warns that its capture options are ignored. A manual `add_trace_processor(...)` is not
-> detected, so every span would be recorded twice.
+> **Prefer one or the other.** A second `setup_openai_agents_tracing()` call
+> reuses the existing processor. It can only turn capture **off**: any
+> `capture_*` option it sets to `False` is applied, options it does not pass stay
+> as they are, and asking to turn capture on is refused with a warning. Calling
+> `init()` again after `shutdown()` reuses the processor without a warning.
+> A manual `add_trace_processor(NoveumTraceProcessor())` is **not** detected:
+> with the switch on, it records every span twice, so remove it.
 
 ## Processor options and privacy
 
