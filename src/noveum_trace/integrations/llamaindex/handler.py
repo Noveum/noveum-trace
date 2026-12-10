@@ -568,6 +568,8 @@ class NoveumLlamaIndexEventHandler(BaseEventHandler):
 
 
 _setup_lock = threading.Lock()
+# (dispatcher, span handler, event handler) for each pair setup added.
+_registered: list[tuple[Any, Any, Any]] = []
 
 
 def _reachable_handlers(dispatcher: Any, kind: str) -> list[Any]:
@@ -635,24 +637,19 @@ def setup_llamaindex_tracing(
         that one is returned, and any ``capture_*`` option this call sets to
         ``False`` is turned off on it. Options not passed are left as they are.
         A second call never turns capture on; asking to warns.
+        ``noveum_trace.shutdown()`` removes the handlers this added.
 
     Raises:
         RuntimeError: If ``noveum_trace.init()`` has not been called and no
             explicit ``client`` is provided (otherwise LlamaIndex activity would
             be silently untraced).
     """
-    if client is None:
-        try:
-            from noveum_trace import is_initialized
-        except ImportError as exc:  # pragma: no cover - noveum_trace always present
-            raise RuntimeError(
-                "noveum_trace is not installed. Install with: pip install noveum-trace"
-            ) from exc
-        if not is_initialized():
-            raise RuntimeError(
-                "Noveum tracing is not initialized. Call noveum_trace.init() "
-                "before setup_llamaindex_tracing() (or pass an explicit client=)."
-            )
+    try:
+        from noveum_trace import is_initialized
+    except ImportError as exc:  # pragma: no cover - noveum_trace always present
+        raise RuntimeError(
+            "noveum_trace is not installed. Install with: pip install noveum-trace"
+        ) from exc
 
     target = dispatcher if dispatcher is not None else get_dispatcher()
     given = {
@@ -664,6 +661,12 @@ def setup_llamaindex_tracing(
     }
     requested = {name: value for name, value in given.items() if value is not None}
     with _setup_lock:
+        # Checked under the lock teardown takes, so shutdown cannot slip in between.
+        if client is None and not is_initialized():
+            raise RuntimeError(
+                "Noveum tracing is not initialized. Call noveum_trace.init() "
+                "before setup_llamaindex_tracing() (or pass an explicit client=)."
+            )
         # A second setup (init() switch plus a manual call) would record every span twice.
         existing = next(
             (
@@ -713,4 +716,22 @@ def setup_llamaindex_tracing(
         )
         target.add_span_handler(span_handler)
         target.add_event_handler(event_handler)
+        _registered.append((target, span_handler, event_handler))
         return span_handler
+
+
+def teardown_llamaindex_tracing() -> None:
+    """Remove every handler ``setup_llamaindex_tracing()`` added.
+
+    ``noveum_trace.shutdown()`` calls this, so a later ``init()`` starts clean.
+    """
+    with _setup_lock:
+        for dispatcher, span_handler, event_handler in _registered:
+            # By identity: pydantic handlers with equal fields compare equal.
+            dispatcher.span_handlers[:] = [
+                h for h in dispatcher.span_handlers if h is not span_handler
+            ]
+            dispatcher.event_handlers[:] = [
+                h for h in dispatcher.event_handlers if h is not event_handler
+            ]
+        _registered.clear()

@@ -41,6 +41,7 @@ __license__ = "Apache-2.0"
 
 import importlib
 import os
+import sys
 import threading
 import warnings
 from typing import Any, Optional
@@ -83,7 +84,12 @@ from noveum_trace.context_managers import (
 
 # Core imports
 from noveum_trace.core.client import NoveumClient
-from noveum_trace.core.config import DEFAULT_ENDPOINT, configure, get_config
+from noveum_trace.core.config import (
+    DEFAULT_ENDPOINT,
+    _parse_config_bool,
+    configure,
+    get_config,
+)
 from noveum_trace.core.context import (
     ContextualTrace,
     get_current_span,
@@ -125,19 +131,22 @@ from noveum_trace.utils.exceptions import (
 _client: Optional[NoveumClient] = None
 _client_lock = threading.Lock()
 
-# Switch name -> (module, setup function, pip extra, availability flag or None)
+# Switch name -> (module, setup function, pip extra, availability flag or None,
+# teardown function)
 _WIRED_INTEGRATIONS = {
     "llamaindex": (
         "noveum_trace.integrations.llamaindex",
         "setup_llamaindex_tracing",
         "llamaindex",
         None,
+        "teardown_llamaindex_tracing",
     ),
     "openai": (
         "noveum_trace.integrations.openai_agents.processor",
         "setup_openai_agents_tracing",
         "openai-agents",
         "OPENAI_AGENTS_AVAILABLE",
+        "teardown_openai_agents_tracing",
     ),
 }
 
@@ -156,6 +165,17 @@ def _warn_integration_skipped(name: str, reason: str) -> None:
     )
 
 
+def _integration_options(name: str, settings: dict[str, Any]) -> dict[str, Any]:
+    # YAML/env values may be strings: "false" must not reach setup as truthy.
+    options = {k: v for k, v in settings.items() if k != "enabled"}
+    for key, value in options.items():
+        if key.startswith("capture_") or key == "replace_processors":
+            options[key] = _parse_config_bool(
+                value, field_name=f"integrations.{name}.{key}"
+            )
+    return options
+
+
 def _setup_enabled_integrations() -> None:
     # Warn and skip on any problem: an integration switch must not stop the app.
     integrations = get_config().integrations
@@ -170,7 +190,7 @@ def _setup_enabled_integrations() -> None:
         if name in _UNWIRED_INTEGRATIONS:
             _warn_integration_skipped(name, _UNWIRED_INTEGRATIONS[name])
             continue
-        module_name, setup_name, extra, flag = _WIRED_INTEGRATIONS[name]
+        module_name, setup_name, extra, flag, _ = _WIRED_INTEGRATIONS[name]
         hint = f'install with: pip install "noveum-trace[{extra}]"'
         try:
             module = importlib.import_module(module_name)
@@ -182,13 +202,31 @@ def _setup_enabled_integrations() -> None:
         if flag is not None and not getattr(module, flag):
             _warn_integration_skipped(name, f"its package is not installed; {hint}")
             continue
-        options = {
-            k: v for k, v in getattr(integrations, name).items() if k != "enabled"
-        }
+        try:
+            options = _integration_options(name, getattr(integrations, name))
+        except ConfigurationError as exc:
+            _warn_integration_skipped(name, str(exc))
+            continue
         try:
             getattr(module, setup_name)(**options)
         except Exception as exc:
             _warn_integration_skipped(name, f"{setup_name}() failed: {exc!r}")
+
+
+def _teardown_integrations() -> None:
+    # A module never imported registered nothing; don't import it just to check.
+    for name, (module_name, *_, teardown_name) in _WIRED_INTEGRATIONS.items():
+        teardown = getattr(sys.modules.get(module_name), teardown_name, None)
+        if teardown is None:
+            continue
+        try:
+            teardown()
+        except Exception as exc:
+            warnings.warn(
+                f"integrations.{name}: {teardown_name}() failed: {exc!r}",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def init(
@@ -396,7 +434,8 @@ def shutdown() -> None:
     Shutdown the Noveum Trace SDK.
 
     This function flushes any pending traces and cleanly shuts down
-    the tracing client.
+    the tracing client. Integration handlers that setup_llamaindex_tracing()
+    or setup_openai_agents_tracing() registered are removed.
     """
     global _client
     with _client_lock:
@@ -422,6 +461,10 @@ def shutdown() -> None:
             from noveum_trace.core import _unregister_client
 
             _unregister_client()
+
+    # After the client is gone (a setup racing this now refuses), outside the
+    # lock (a processor's final flush calls is_initialized(), which takes it).
+    _teardown_integrations()
 
 
 def flush() -> None:

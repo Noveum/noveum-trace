@@ -84,17 +84,27 @@ noveum_trace.init(
 ```
 
 The switch is named `openai` but only covers the OpenAI Agents SDK, not plain
-`openai` client calls. It also works from a `noveum-trace.yaml` file. If
-`openai-agents` is not installed or setup fails, `init()` warns and carries on
-without it.
+`openai` client calls. It also works from a `noveum-trace.yaml` file;
+`capture_*` and `replace_processors` values written as strings there
+(`"false"`, `"no"`, `"0"`) are read as booleans. If `openai-agents` is not
+installed, setup fails or an option is not a valid boolean, `init()` warns and
+carries on without it. A switch name it does not know (such as `openai_agents`)
+is ignored with a warning listing the valid names.
 
 > **Prefer one or the other.** A second `setup_openai_agents_tracing()` call
 > reuses the existing processor. It can only turn capture **off**: any
 > `capture_*` option it sets to `False` is applied, options it does not pass stay
-> as they are, and asking to turn capture on is refused with a warning. Calling
-> `init()` again after `shutdown()` reuses the processor without a warning.
+> as they are, and asking to turn capture on is refused with a warning.
 > A manual `add_trace_processor(NoveumTraceProcessor())` is **not** detected:
 > with the switch on, it records every span twice, so remove it.
+>
+> **`shutdown()` stops and unregisters the processor** that
+> `setup_openai_agents_tracing()` added (from the switch or your own call).
+> After a later `init()`, only what that `init()` and any setup call after it ask
+> for is traced: with the switch off, nothing is; with it on, capture starts from
+> the defaults, so repeat a manual opt-out after each `init()`. OpenAI's own
+> processors stay registered, but one that `replace_processors=True` removed is
+> not put back. A processor you registered yourself is left alone.
 
 ## Processor options and privacy
 

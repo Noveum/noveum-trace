@@ -44,6 +44,7 @@ from noveum_trace.integrations.llamaindex.handler import (
     NoveumLlamaIndexSpan,
     NoveumLlamaIndexSpanHandler,
     setup_llamaindex_tracing,
+    teardown_llamaindex_tracing,
 )
 
 __all__ = [
@@ -51,4 +52,5 @@ __all__ = [
     "NoveumLlamaIndexSpan",
     "NoveumLlamaIndexSpanHandler",
     "setup_llamaindex_tracing",
+    "teardown_llamaindex_tracing",
 ]

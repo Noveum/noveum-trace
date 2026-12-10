@@ -26,12 +26,21 @@ _src = Path(__file__).parents[3] / "src"
 if str(_src) not in sys.path:
     sys.path.insert(0, str(_src))
 
+from noveum_trace.integrations.llamaindex import handler as handler_module  # noqa: E402
 from noveum_trace.integrations.llamaindex import utils  # noqa: E402
 from noveum_trace.integrations.llamaindex.handler import (  # noqa: E402
     NoveumLlamaIndexEventHandler,
     NoveumLlamaIndexSpanHandler,
     setup_llamaindex_tracing,
+    teardown_llamaindex_tracing,
 )
+
+
+@pytest.fixture(autouse=True)
+def _forget_registered_handlers():
+    yield
+    handler_module._registered.clear()
+
 
 _BOUND_ARGS = inspect.signature(lambda: None).bind()
 _RID = "RetrieverQueryEngine.query-11111111-1111-1111-1111-111111111111"
@@ -433,8 +442,25 @@ class TestSetup:
             root.span_handlers[:] = before[0]
             root.event_handlers[:] = before[1]
 
-    def test_switch_then_manual_capture_off_sends_no_content(self, monkeypatch) -> None:
-        # Review case: a yaml switch on, plus a manual call that opts out.
+    def test_teardown_removes_only_handlers_setup_added(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        other_span, other_event = MagicMock(), MagicMock()
+        dispatcher.span_handlers.append(other_span)
+        dispatcher.event_handlers.append(other_event)
+        setup_llamaindex_tracing(client=_make_client(), dispatcher=dispatcher)
+
+        teardown_llamaindex_tracing()
+
+        assert dispatcher.span_handlers == [other_span]
+        assert dispatcher.event_handlers == [other_event]
+        # Setup after teardown registers fresh handlers instead of reusing.
+        setup_llamaindex_tracing(client=_make_client(), dispatcher=dispatcher)
+        assert len(dispatcher.span_handlers) == 2
+
+    def test_shutdown_removes_switch_handlers_and_their_narrowing(
+        self, monkeypatch
+    ) -> None:
+        # Review case: after shutdown, re-init decides capture from scratch.
         from llama_index.core.instrumentation import get_dispatcher
 
         import noveum_trace
@@ -445,34 +471,37 @@ class TestSetup:
         monkeypatch.setattr(noveum_trace, "_client", None)
         monkeypatch.setattr(config_module, "_config", None)
 
-        def init():
+        def init(integrations):
             noveum_trace.init(
-                project="p",
-                api_key="k",
-                integrations_config={"llamaindex": {"enabled": True}},
+                project="p", api_key="k", integrations_config=integrations
             )
 
-        try:
-            init()
-            setup_llamaindex_tracing(
-                capture_inputs=False,
-                capture_outputs=False,
-                capture_llm_messages=False,
-            )
-            # Re-init after shutdown: quiet, adds nothing, keeps capture off.
-            noveum_trace.shutdown()
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", UserWarning)
-                init()
-            noveum_events = [
+        def noveum_events():
+            return [
                 h
                 for h in root.event_handlers
                 if isinstance(h, NoveumLlamaIndexEventHandler)
             ]
-            assert len(noveum_events) == 1
-            assert not noveum_events[0].capture_inputs
-            assert not noveum_events[0].capture_outputs
-            assert not noveum_events[0].capture_llm_messages
+
+        try:
+            init({"llamaindex": {"enabled": True}})
+            setup_llamaindex_tracing(capture_outputs=False)
+            noveum_trace.shutdown()
+            assert noveum_events() == []
+            assert not any(
+                isinstance(h, NoveumLlamaIndexSpanHandler) for h in root.span_handlers
+            )
+
+            init({})  # switch off: nothing traces
+            assert noveum_events() == []
+            noveum_trace.shutdown()
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                init({"llamaindex": {"enabled": True}})
+            events = noveum_events()
+            assert len(events) == 1
+            assert events[0].capture_outputs  # narrowing ended with shutdown
         finally:
             noveum_trace.shutdown()
             root.span_handlers[:] = before[0]

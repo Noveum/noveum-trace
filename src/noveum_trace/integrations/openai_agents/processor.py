@@ -704,8 +704,11 @@ def setup_openai_agents_tracing(
         this call sets to ``False`` is turned off on it, options not passed are
         left as they are, and ``replace_processors`` is re-applied. A second
         call never turns capture on; asking to warns.
+        ``noveum_trace.shutdown()`` stops and unregisters the processor.
 
     Raises:
+        RuntimeError: If ``noveum_trace.init()`` has not been called and no
+            explicit ``client`` is passed.
         ImportError: If ``openai-agents`` is not installed.
         TypeError: If ``api_key`` / ``project`` are passed (configure those via
             ``noveum_trace.init(...)``).
@@ -726,7 +729,15 @@ def setup_openai_agents_tracing(
 
     from agents import add_trace_processor, set_trace_processors
 
+    from noveum_trace import is_initialized
+
     with _setup_lock:
+        # Checked under the lock teardown takes, so shutdown cannot slip in between.
+        if kwargs.get("client") is None and not is_initialized():
+            raise RuntimeError(
+                "Noveum tracing is not initialized. Call noveum_trace.init() "
+                "before setup_openai_agents_tracing() (or pass an explicit client=)."
+            )
         # A second setup (init() switch plus a manual call) would record every span twice.
         existing = _registered_processor
         if existing is not None and _still_registered(existing):
@@ -765,3 +776,26 @@ def setup_openai_agents_tracing(
             add_trace_processor(processor)
         _registered_processor = processor
         return processor
+
+
+def teardown_openai_agents_tracing() -> None:
+    """Stop and unregister the processor ``setup_openai_agents_tracing()`` added.
+
+    ``noveum_trace.shutdown()`` calls this, so a later ``init()`` starts clean.
+    """
+    global _registered_processor
+    with _setup_lock:
+        processor, _registered_processor = _registered_processor, None
+        if processor is None:
+            return
+        # Stopped first: it records nothing even if it cannot be unregistered below.
+        processor.shutdown()
+        try:
+            from agents import set_trace_processors
+            from agents.tracing import get_trace_provider
+
+            registered = get_trace_provider()._multi_processor._processors
+        except Exception:  # private layout changed: leave the stopped processor
+            return
+        if any(p is processor for p in registered):
+            set_trace_processors([p for p in registered if p is not processor])

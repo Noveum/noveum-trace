@@ -7,6 +7,7 @@ Tests import error handling for LiveKit integrations and the public
 
 import sys
 import types
+import warnings
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -176,9 +177,12 @@ class TestInitIntegrationFlags:
             setattr(module, key, value)
         return module
 
-    def _fake_agents(self, setup, available=True):
+    def _fake_agents(self, setup, available=True, **attrs):
         return self._fake_module(
-            "setup_openai_agents_tracing", setup, OPENAI_AGENTS_AVAILABLE=available
+            "setup_openai_agents_tracing",
+            setup,
+            OPENAI_AGENTS_AVAILABLE=available,
+            **attrs,
         )
 
     def _init(self, integrations):
@@ -211,6 +215,38 @@ class TestInitIntegrationFlags:
             self._init({"openai": {"enabled": "true", "replace_processors": True}})
 
         setup.assert_called_once_with(replace_processors=True)
+
+    def test_string_capture_options_are_parsed_as_booleans(self):
+        setup = MagicMock()
+        with patch.dict(sys.modules, {self.OPENAI_AGENTS: self._fake_agents(setup)}):
+            self._init(
+                {
+                    "openai": {
+                        "enabled": "true",
+                        "capture_outputs": "false",
+                        "capture_inputs": "yes",
+                        "replace_processors": "false",
+                        "trace_name_prefix": "false",
+                    }
+                }
+            )
+
+        setup.assert_called_once_with(
+            capture_outputs=False,
+            capture_inputs=True,
+            replace_processors=False,
+            trace_name_prefix="false",
+        )
+
+    def test_unparseable_capture_option_warns_and_skips_setup(self):
+        setup = MagicMock()
+        fake = self._fake_module("setup_llamaindex_tracing", setup)
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            with pytest.warns(UserWarning, match="integrations.llamaindex.capture_"):
+                self._init({"llamaindex": {"enabled": True, "capture_outputs": "nah"}})
+
+        setup.assert_not_called()
+        assert noveum_trace.is_initialized()
 
     def test_disabled_or_absent_switch_calls_nothing(self):
         llama, agents = MagicMock(), MagicMock()
@@ -280,6 +316,80 @@ class TestInitIntegrationFlags:
                 noveum_trace.init(project="test-project", api_key="test-key")
 
         assert noveum_trace.is_initialized()
+
+    def test_shutdown_tears_down_imported_integrations(self):
+        llama_down, agents_down = MagicMock(), MagicMock()
+        fakes = {
+            self.LLAMAINDEX: self._fake_module(
+                "setup_llamaindex_tracing",
+                MagicMock(),
+                teardown_llamaindex_tracing=llama_down,
+            ),
+            self.OPENAI_AGENTS: self._fake_agents(
+                MagicMock(), teardown_openai_agents_tracing=agents_down
+            ),
+        }
+        with patch.dict(sys.modules, fakes):
+            self._init({"llamaindex": {"enabled": True}})
+            noveum_trace.shutdown()
+
+        llama_down.assert_called_once_with()
+        agents_down.assert_called_once_with()
+        assert not noveum_trace.is_initialized()
+
+    def test_teardown_runs_after_the_client_is_gone(self):
+        # A setup racing shutdown must see "not initialized" and refuse.
+        seen_initialized = []
+        down = MagicMock(
+            side_effect=lambda: seen_initialized.append(noveum_trace.is_initialized())
+        )
+        fake = self._fake_module(
+            "setup_llamaindex_tracing", MagicMock(), teardown_llamaindex_tracing=down
+        )
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            self._init({})
+            noveum_trace.shutdown()
+
+        assert seen_initialized == [False]
+
+    def test_failed_teardown_warns_and_shutdown_still_completes(self):
+        down = MagicMock(side_effect=RuntimeError("stuck"))
+        fake = self._fake_module(
+            "setup_llamaindex_tracing", MagicMock(), teardown_llamaindex_tracing=down
+        )
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            self._init({})
+            with pytest.warns(UserWarning, match="integrations.llamaindex.*stuck"):
+                noveum_trace.shutdown()
+
+        assert not noveum_trace.is_initialized()
+
+    def test_shutdown_does_not_import_unused_integrations(self):
+        with patch.dict(sys.modules):
+            sys.modules.pop(self.LLAMAINDEX, None)
+            self._init({})
+            noveum_trace.shutdown()
+            assert self.LLAMAINDEX not in sys.modules
+
+    @pytest.mark.parametrize("name", ["llama_index", "crewai"])
+    def test_unknown_switch_name_warns_with_valid_names(self, name):
+        with pytest.warns(UserWarning, match=f"{name} not recognised.*llamaindex"):
+            self._init({name: {"enabled": True}})
+
+        assert noveum_trace.is_initialized()
+
+    def test_unknown_switch_name_in_config_file_warns_once(self, tmp_path, monkeypatch):
+        (tmp_path / "noveum-trace.yaml").write_text(
+            "integrations:\n  llama_index:\n    enabled: true\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with patch.dict("os.environ", {}, clear=True):
+                noveum_trace.init(project="test-project", api_key="test-key")
+
+        assert [str(w.message) for w in caught if "llama_index" in str(w.message)]
+        assert len([w for w in caught if "not recognised" in str(w.message)]) == 1
 
     def test_switch_that_is_not_a_mapping_warns(self):
         with pytest.warns(UserWarning, match="integrations.llamaindex"):
