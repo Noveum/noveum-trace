@@ -28,6 +28,7 @@ from noveum_trace.integrations.livekit.livekit_utils import (
     finalize_recorder_io,
     get_conversation_history_from_session,
     get_session_system_prompt,
+    llm_reasoning_tokens,
     resolve_recorder_audio_path,
     serialize_function_calls,
     serialize_tools_for_attributes,
@@ -588,6 +589,20 @@ class _LiveKitTracingManager:
             return None
         return speech_id, self._build_llm_metrics(metrics)
 
+    def _session_llm_identity(self) -> tuple[Optional[str], Optional[str]]:
+        """Model and provider of the session's LLM.
+
+        livekit-agents before 1.2.14 emits LLM metrics without ``metadata``, so
+        the session's own LLM is the only place the model name is known.
+        """
+        llm = getattr(self.session, "llm", None)
+        model = getattr(llm, "model", None)
+        provider = getattr(llm, "provider", None)
+        return (
+            model if isinstance(model, str) and model else None,
+            provider if isinstance(provider, str) and provider else None,
+        )
+
     def _build_llm_metrics(self, metrics: Any) -> dict[str, Any]:
         llm_metrics: dict[str, Any] = {}
         prompt_tokens = getattr(metrics, "prompt_tokens", None)
@@ -602,13 +617,27 @@ class _LiveKitTracingManager:
             llm_metrics["llm.total_tokens"] = total_tokens
 
         metadata = getattr(metrics, "metadata", None)
-        if metadata:
-            model_name = getattr(metadata, "model_name", None)
-            model_provider = getattr(metadata, "model_provider", None)
-            if model_name:
-                llm_metrics["llm.model"] = model_name
-            if model_provider:
-                llm_metrics["llm.provider"] = model_provider
+        model_name = getattr(metadata, "model_name", None) if metadata else None
+        model_provider = getattr(metadata, "model_provider", None) if metadata else None
+        if not model_name or not model_provider:
+            session_model, session_provider = self._session_llm_identity()
+            model_name = model_name or session_model
+            model_provider = model_provider or session_provider
+        if model_name:
+            llm_metrics["llm.model"] = model_name
+        if model_provider:
+            llm_metrics["llm.provider"] = model_provider
+
+        reasoning, billable_output = llm_reasoning_tokens(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            native_reasoning=getattr(metrics, "reasoning_tokens", None),
+            provider=llm_metrics.get("llm.provider", ""),
+            model=llm_metrics.get("llm.model", ""),
+        )
+        if reasoning is not None:
+            llm_metrics["llm.reasoning_tokens"] = reasoning
 
         ttft = getattr(metrics, "ttft", None)
         tokens_per_second = getattr(metrics, "tokens_per_second", None)
@@ -627,10 +656,12 @@ class _LiveKitTracingManager:
         if cancelled is not None:
             llm_metrics["llm.cancelled"] = cancelled
 
-        self._add_llm_cost_metrics(llm_metrics)
+        self._add_llm_cost_metrics(llm_metrics, billable_output)
         return llm_metrics
 
-    def _add_llm_cost_metrics(self, llm_metrics: dict[str, Any]) -> None:
+    def _add_llm_cost_metrics(
+        self, llm_metrics: dict[str, Any], billable_output: Optional[int] = None
+    ) -> None:
         if (
             llm_metrics.get("llm.model")
             and llm_metrics.get("llm.input_tokens") is not None
@@ -641,7 +672,16 @@ class _LiveKitTracingManager:
                 cost_info = estimate_cost(
                     llm_metrics["llm.model"],
                     input_tokens=llm_metrics.get("llm.input_tokens", 0),
-                    output_tokens=llm_metrics.get("llm.output_tokens", 0),
+                    output_tokens=(
+                        billable_output
+                        if billable_output is not None
+                        else llm_reasoning_tokens(
+                            prompt_tokens=None,
+                            completion_tokens=llm_metrics.get("llm.output_tokens"),
+                            total_tokens=None,
+                            native_reasoning=None,
+                        )[1]
+                    ),
                 )
                 llm_metrics["llm.cost.input"] = cost_info.get("input_cost", 0)
                 llm_metrics["llm.cost.output"] = cost_info.get("output_cost", 0)
@@ -672,7 +712,12 @@ class _LiveKitTracingManager:
         self, existing: dict[str, Any], incoming: dict[str, Any]
     ) -> dict[str, Any]:
         merged = dict(incoming)
-        for key in ["llm.input_tokens", "llm.output_tokens", "llm.total_tokens"]:
+        for key in [
+            "llm.input_tokens",
+            "llm.output_tokens",
+            "llm.total_tokens",
+            "llm.reasoning_tokens",
+        ]:
             if key in merged and key in existing:
                 merged[key] = merged[key] + existing[key]
         for key in ["llm.cost.input", "llm.cost.output", "llm.cost.total"]:

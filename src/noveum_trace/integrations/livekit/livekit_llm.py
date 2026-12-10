@@ -24,6 +24,7 @@ from noveum_trace.integrations.livekit.livekit_constants import (
 )
 from noveum_trace.integrations.livekit.livekit_utils import (
     create_constants_metadata,
+    llm_reasoning_tokens,
     serialize_chat_history,
 )
 
@@ -232,6 +233,7 @@ class _WrappedLLMStream:
         self._response_content = ""
         self._tool_calls: list[FunctionToolCall] = []
         self._usage: Optional[CompletionUsage] = None
+        self._reasoning_result: Optional[tuple[Optional[int], int]] = None
         self._request_id: Optional[str] = None
         self._response_role: Optional[str] = None
 
@@ -600,9 +602,16 @@ class _WrappedLLMStream:
         if not self._usage:
             return
 
-        attributes["llm.completion_tokens"] = self._usage.completion_tokens
-        attributes["llm.prompt_tokens"] = self._usage.prompt_tokens
-        attributes["llm.total_tokens"] = self._usage.total_tokens
+        completion_tokens = self._usage.completion_tokens
+        prompt_tokens = self._usage.prompt_tokens
+        total_tokens = self._usage.total_tokens
+        attributes["llm.completion_tokens"] = completion_tokens
+        attributes["llm.prompt_tokens"] = prompt_tokens
+        attributes["llm.total_tokens"] = total_tokens
+
+        reasoning, _ = self._reasoning_tokens(attributes)
+        if reasoning is not None:
+            attributes["llm.reasoning_tokens"] = reasoning
 
         # Add optional cached token metrics
         if hasattr(self._usage, "prompt_cached_tokens"):
@@ -611,6 +620,23 @@ class _WrappedLLMStream:
             attributes["llm.cache_creation_tokens"] = self._usage.cache_creation_tokens
         if hasattr(self._usage, "cache_read_tokens"):
             attributes["llm.cache_read_tokens"] = self._usage.cache_read_tokens
+
+    def _reasoning_tokens(
+        self, attributes: dict[str, Any]
+    ) -> tuple[Optional[int], int]:
+        """Reasoning tokens and billable output tokens, computed once per span."""
+        cached = self._reasoning_result
+        if cached is None:
+            cached = llm_reasoning_tokens(
+                prompt_tokens=getattr(self._usage, "prompt_tokens", None),
+                completion_tokens=getattr(self._usage, "completion_tokens", None),
+                total_tokens=getattr(self._usage, "total_tokens", None),
+                native_reasoning=getattr(self._usage, "reasoning_tokens", None),
+                provider=attributes.get("llm.provider", ""),
+                model=attributes.get("llm.model", ""),
+            )
+            self._reasoning_result = cached
+        return cached
 
     def _add_timing_metrics(self, attributes: dict[str, Any], duration: float) -> None:
         """Add timing metrics."""
@@ -641,10 +667,11 @@ class _WrappedLLMStream:
             if not model or not isinstance(model, str):
                 model = LLM_MODEL_DEFAULT_VALUE
 
+            _, billable_output = self._reasoning_tokens(attributes)
             cost_info = estimate_cost(
                 model=model,
                 input_tokens=self._usage.prompt_tokens,
-                output_tokens=self._usage.completion_tokens,
+                output_tokens=billable_output,
             )
 
             attributes["llm.cost.input"] = cost_info.get("input_cost", 0)
