@@ -572,7 +572,7 @@ class TestTokenMetrics:
         wrapped_stream._usage = CompletionUsage(
             completion_tokens=18, prompt_tokens=18, total_tokens=162
         )
-        attributes = {}
+        attributes = {"llm.provider": "Google", "llm.model": "gemini-3.8-flash"}
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.prompt_tokens"] == 18
@@ -580,40 +580,66 @@ class TestTokenMetrics:
         assert attributes["llm.total_tokens"] == 162
         assert attributes["llm.reasoning_tokens"] == 126
 
-    def test_reasoning_tokens_zero_when_total_matches(self, wrapped_stream):
-        """OpenAI-style usage: total equals prompt plus completion."""
-        if not LIVEKIT_AVAILABLE:
-            pytest.skip("LiveKit not available")
-        from livekit.agents.llm import CompletionUsage
-
-        wrapped_stream._usage = CompletionUsage(
-            completion_tokens=10, prompt_tokens=20, total_tokens=30
+    def test_gemini_reasoning_zero_when_total_matches(self, wrapped_stream):
+        """Gemini with thinking off: total equals prompt plus completion."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=10, prompt_tokens=20, total_tokens=30, spec=[]
         )
-        attributes = {}
+        attributes = {"llm.model": "gemini-3.1-flash-lite"}
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.reasoning_tokens"] == 0
 
     def test_reasoning_tokens_never_negative(self, wrapped_stream):
-        """A provider reporting total below prompt plus completion clamps to 0."""
+        """A total below prompt plus completion clamps to 0."""
         wrapped_stream._usage = Mock(
             completion_tokens=10, prompt_tokens=20, total_tokens=25, spec=[]
         )
-        attributes = {}
+        attributes = {"llm.provider": "google"}
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.reasoning_tokens"] == 0
+
+    def test_no_derived_reasoning_for_other_providers(self, wrapped_stream):
+        """A non-Gemini total can hold cache or tool tokens, so nothing is derived."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=120, prompt_tokens=4, total_tokens=1224, spec=[]
+        )
+        attributes = {"llm.provider": "aws", "llm.model": "claude-sonnet"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert "llm.reasoning_tokens" not in attributes
 
     def test_no_reasoning_tokens_when_total_absent(self, wrapped_stream):
         """No reasoning attribute is written when total_tokens is missing."""
         wrapped_stream._usage = Mock(
             completion_tokens=18, prompt_tokens=18, total_tokens=None, spec=[]
         )
-        attributes = {}
+        attributes = {"llm.provider": "google"}
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.prompt_tokens"] == 18
         assert attributes["llm.completion_tokens"] == 18
+        assert "llm.reasoning_tokens" not in attributes
+
+    def test_no_derived_reasoning_when_prompt_missing(self, wrapped_stream):
+        """A missing prompt count is not read as zero."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=40, prompt_tokens=None, total_tokens=4040, spec=[]
+        )
+        attributes = {"llm.provider": "google"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert "llm.reasoning_tokens" not in attributes
+
+    def test_non_numeric_counts_do_not_raise(self, wrapped_stream):
+        """Malformed counts leave reasoning out instead of failing the span."""
+        wrapped_stream._usage = Mock(
+            completion_tokens="18", prompt_tokens="18", total_tokens="162", spec=[]
+        )
+        attributes = {"llm.provider": "google"}
+        wrapped_stream._add_token_metrics(attributes)
+
         assert "llm.reasoning_tokens" not in attributes
 
     def test_native_reasoning_tokens_preferred(self, wrapped_stream):
@@ -630,8 +656,22 @@ class TestTokenMetrics:
 
         assert attributes["llm.reasoning_tokens"] == 126
 
+    def test_float_native_reasoning_accepted(self, wrapped_stream):
+        """A native count that arrives as a float is still used."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=144,
+            prompt_tokens=18,
+            total_tokens=162,
+            reasoning_tokens=126.0,
+            spec=[],
+        )
+        attributes = {"llm.provider": "google"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert attributes["llm.reasoning_tokens"] == 126
+
     def test_zero_native_reasoning_falls_back_to_difference(self, wrapped_stream):
-        """A reasoning_tokens field left at 0 does not hide thoughts in total."""
+        """On Gemini, a reasoning_tokens field left at 0 does not hide thoughts."""
         wrapped_stream._usage = Mock(
             completion_tokens=18,
             prompt_tokens=18,
@@ -639,34 +679,44 @@ class TestTokenMetrics:
             reasoning_tokens=0,
             spec=[],
         )
-        attributes = {}
+        attributes = {"llm.provider": "google"}
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.reasoning_tokens"] == 126
 
     @pytest.mark.parametrize(
-        ("completion_tokens", "reasoning_tokens", "expected_output"),
+        ("provider", "usage", "expected_output"),
         [
-            (18, None, 144),
-            (144, 126, 144),
-            (18, 0, 144),
-            (10, None, 10),
+            ("google", {"completion_tokens": 18, "total_tokens": 162}, 144),
+            (
+                "google",
+                {
+                    "completion_tokens": 144,
+                    "total_tokens": 162,
+                    "reasoning_tokens": 126,
+                },
+                144,
+            ),
+            (
+                "google",
+                {"completion_tokens": 18, "total_tokens": 162, "reasoning_tokens": 0},
+                144,
+            ),
+            ("google", {"completion_tokens": 10, "total_tokens": 28}, 10),
+            (
+                "xai",
+                {"completion_tokens": 9, "total_tokens": 121, "reasoning_tokens": 94},
+                103,
+            ),
+            ("aws", {"completion_tokens": 120, "total_tokens": 1242}, 120),
         ],
     )
     def test_cost_estimate_bills_reasoning_once(
-        self, wrapped_stream, completion_tokens, reasoning_tokens, expected_output
+        self, wrapped_stream, provider, usage, expected_output
     ):
-        """Derived reasoning is added to output for cost; native reasoning is not."""
-        fields = {
-            "completion_tokens": completion_tokens,
-            "prompt_tokens": 18,
-            "total_tokens": 18 + expected_output,
-        }
-        if reasoning_tokens is not None:
-            fields["reasoning_tokens"] = reasoning_tokens
-        wrapped_stream._usage = Mock(spec=[], **fields)
-        attributes = {"llm.model": "gemini-3.8-flash"}
-        wrapped_stream._add_token_metrics(attributes)
+        """Reasoning outside completion is added to output for cost, once."""
+        wrapped_stream._usage = Mock(spec=[], prompt_tokens=18, **usage)
+        attributes = {"llm.provider": provider, "llm.model": "some-model"}
 
         with patch(
             "noveum_trace.utils.llm_utils.estimate_cost",

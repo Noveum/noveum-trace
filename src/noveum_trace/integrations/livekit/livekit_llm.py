@@ -24,6 +24,7 @@ from noveum_trace.integrations.livekit.livekit_constants import (
 )
 from noveum_trace.integrations.livekit.livekit_utils import (
     create_constants_metadata,
+    llm_reasoning_tokens,
     serialize_chat_history,
 )
 
@@ -607,16 +608,9 @@ class _WrappedLLMStream:
         attributes["llm.prompt_tokens"] = prompt_tokens
         attributes["llm.total_tokens"] = total_tokens
 
-        # Newer plugins report thoughts in reasoning_tokens (and count them in
-        # completion_tokens). Older Gemini plugins show them only inside
-        # total_tokens; for OpenAI-style usage the difference is 0.
-        native_reasoning = getattr(self._usage, "reasoning_tokens", None)
-        if isinstance(native_reasoning, int) and native_reasoning > 0:
-            attributes["llm.reasoning_tokens"] = native_reasoning
-        elif total_tokens is not None:
-            attributes["llm.reasoning_tokens"] = max(
-                0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
-            )
+        reasoning, _ = self._reasoning_tokens(attributes)
+        if reasoning is not None:
+            attributes["llm.reasoning_tokens"] = reasoning
 
         # Add optional cached token metrics
         if hasattr(self._usage, "prompt_cached_tokens"):
@@ -625,6 +619,19 @@ class _WrappedLLMStream:
             attributes["llm.cache_creation_tokens"] = self._usage.cache_creation_tokens
         if hasattr(self._usage, "cache_read_tokens"):
             attributes["llm.cache_read_tokens"] = self._usage.cache_read_tokens
+
+    def _reasoning_tokens(
+        self, attributes: dict[str, Any]
+    ) -> tuple[Optional[int], int]:
+        """Reasoning tokens, and how many of them completion_tokens leaves out."""
+        return llm_reasoning_tokens(
+            prompt_tokens=getattr(self._usage, "prompt_tokens", None),
+            completion_tokens=getattr(self._usage, "completion_tokens", None),
+            total_tokens=getattr(self._usage, "total_tokens", None),
+            native_reasoning=getattr(self._usage, "reasoning_tokens", None),
+            provider=attributes.get("llm.provider", ""),
+            model=attributes.get("llm.model", ""),
+        )
 
     def _add_timing_metrics(self, attributes: dict[str, Any], duration: float) -> None:
         """Add timing metrics."""
@@ -655,19 +662,15 @@ class _WrappedLLMStream:
             if not model or not isinstance(model, str):
                 model = LLM_MODEL_DEFAULT_VALUE
 
-            # Derived reasoning sits outside completion_tokens, so it is added to
-            # output; native reasoning is already inside completion.
-            native_reasoning = getattr(self._usage, "reasoning_tokens", None)
-            unreported_reasoning = (
-                0
-                if isinstance(native_reasoning, int) and native_reasoning > 0
-                else attributes.get("llm.reasoning_tokens", 0)
-            )
+            _, reasoning_outside_completion = self._reasoning_tokens(attributes)
+            completion = self._usage.completion_tokens
             cost_info = estimate_cost(
                 model=model,
                 input_tokens=self._usage.prompt_tokens,
-                output_tokens=(self._usage.completion_tokens or 0)
-                + unreported_reasoning,
+                output_tokens=(
+                    completion if isinstance(completion, (int, float)) else 0
+                )
+                + reasoning_outside_completion,
             )
 
             attributes["llm.cost.input"] = cost_info.get("input_cost", 0)

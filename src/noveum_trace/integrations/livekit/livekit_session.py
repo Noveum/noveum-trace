@@ -28,6 +28,7 @@ from noveum_trace.integrations.livekit.livekit_utils import (
     finalize_recorder_io,
     get_conversation_history_from_session,
     get_session_system_prompt,
+    llm_reasoning_tokens,
     resolve_recorder_audio_path,
     serialize_function_calls,
     serialize_tools_for_attributes,
@@ -599,21 +600,7 @@ class _LiveKitTracingManager:
         if completion_tokens is not None:
             llm_metrics["llm.output_tokens"] = completion_tokens
         if total_tokens is not None:
-            llm_metrics.setdefault("llm.total_tokens", total_tokens)
-        # Newer plugins report thoughts in reasoning_tokens (and count them in
-        # completion_tokens). Older Gemini plugins show them only inside
-        # total_tokens; for OpenAI-style usage the difference is 0.
-        # Derived reasoning sits outside completion_tokens, so the cost estimate
-        # adds it to output; native reasoning is already inside completion.
-        unreported_reasoning = 0
-        native_reasoning = getattr(metrics, "reasoning_tokens", None)
-        if isinstance(native_reasoning, int) and native_reasoning > 0:
-            llm_metrics["llm.reasoning_tokens"] = native_reasoning
-        elif total_tokens is not None:
-            unreported_reasoning = max(
-                0, total_tokens - (prompt_tokens or 0) - (completion_tokens or 0)
-            )
-            llm_metrics["llm.reasoning_tokens"] = unreported_reasoning
+            llm_metrics["llm.total_tokens"] = total_tokens
 
         metadata = getattr(metrics, "metadata", None)
         if metadata:
@@ -623,6 +610,17 @@ class _LiveKitTracingManager:
                 llm_metrics["llm.model"] = model_name
             if model_provider:
                 llm_metrics["llm.provider"] = model_provider
+
+        reasoning, unreported_reasoning = llm_reasoning_tokens(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            native_reasoning=getattr(metrics, "reasoning_tokens", None),
+            provider=llm_metrics.get("llm.provider", ""),
+            model=llm_metrics.get("llm.model", ""),
+        )
+        if reasoning is not None:
+            llm_metrics["llm.reasoning_tokens"] = reasoning
 
         ttft = getattr(metrics, "ttft", None)
         tokens_per_second = getattr(metrics, "tokens_per_second", None)
@@ -657,7 +655,13 @@ class _LiveKitTracingManager:
                 cost_info = estimate_cost(
                     llm_metrics["llm.model"],
                     input_tokens=llm_metrics.get("llm.input_tokens", 0),
-                    output_tokens=llm_metrics.get("llm.output_tokens", 0)
+                    output_tokens=(
+                        llm_metrics["llm.output_tokens"]
+                        if isinstance(
+                            llm_metrics.get("llm.output_tokens"), (int, float)
+                        )
+                        else 0
+                    )
                     + unreported_reasoning,
                 )
                 llm_metrics["llm.cost.input"] = cost_info.get("input_cost", 0)
