@@ -1951,6 +1951,36 @@ class TestBuildLLMMetrics:
         assert result["llm.reasoning_tokens"] == 126
 
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_model_falls_back_to_the_session_llm_without_metadata(
+        self, mock_session: Mock
+    ) -> None:
+        """livekit-agents before 1.2.14: no metadata, so the session's LLM names the model."""
+        mock_session.llm = Mock(model="gemini-3.8-flash", provider="google")
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.model"] == "gemini-3.8-flash"
+        assert result["llm.provider"] == "google"
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_model_anywhere_records_no_reasoning(self, mock_session: Mock) -> None:
+        """A Mock LLM has no string model name, so the derivation stays off."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert "llm.model" not in result
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
     def test_gemini_reasoning_zero_when_total_matches(self, mock_session: Mock) -> None:
         """Gemini with thinking off: total equals prompt plus completion."""
         manager = _LiveKitTracingManager(session=mock_session)
