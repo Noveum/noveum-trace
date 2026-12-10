@@ -462,7 +462,7 @@ def shutdown() -> None:
 
             _unregister_client()
 
-    # After the client is gone (a setup racing this now refuses), outside the
+    # After the client is gone (a LlamaIndex setup racing this refuses), outside the
     # lock (a processor's final flush calls is_initialized(), which takes it).
     _teardown_integrations()
 

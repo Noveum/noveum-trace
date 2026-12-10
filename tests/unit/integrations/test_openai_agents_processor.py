@@ -424,13 +424,20 @@ class TestSetupFactory:
         monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
         return agents
 
-    def test_setup_requires_initialization(self, fake_agents, monkeypatch) -> None:
+    def test_setup_before_init_finds_client_later(
+        self, fake_agents, monkeypatch
+    ) -> None:
         monkeypatch.setattr(noveum_trace, "is_initialized", lambda: False)
-        with pytest.raises(RuntimeError, match="not initialized"):
-            setup_openai_agents_tracing()
-        fake_agents.add_trace_processor.assert_not_called()
+        processor = setup_openai_agents_tracing()
+        fake_agents.add_trace_processor.assert_called_once_with(processor)
+        assert processor._get_client() is None  # idle until init()
 
-    def test_setup_with_explicit_client_skips_init_check(
+        client = MagicMock()
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
+        monkeypatch.setattr(noveum_trace, "get_client", lambda: client)
+        assert processor._get_client() is client
+
+    def test_setup_with_explicit_client_before_init(
         self, fake_agents, monkeypatch
     ) -> None:
         monkeypatch.setattr(noveum_trace, "is_initialized", lambda: False)

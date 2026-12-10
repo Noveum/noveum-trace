@@ -688,10 +688,10 @@ def setup_openai_agents_tracing(
     """
     Create a :class:`NoveumTraceProcessor` and register it with the Agents SDK.
 
-    Requires ``noveum_trace.init(...)`` to have been called (or an explicit
-    ``client=`` kwarg). By default the processor is *added* alongside the SDK's
-    own exporter; pass ``replace_processors=True`` to replace all processors
-    (disabling OpenAI's default trace upload).
+    May be called before ``noveum_trace.init(...)``: the processor records
+    nothing until a client exists. By default the processor is *added*
+    alongside the SDK's own exporter; pass ``replace_processors=True`` to
+    replace all processors (disabling OpenAI's default trace upload).
 
     Args:
         replace_processors: Use ``set_trace_processors([...])`` instead of
@@ -707,8 +707,6 @@ def setup_openai_agents_tracing(
         ``noveum_trace.shutdown()`` stops and unregisters the processor.
 
     Raises:
-        RuntimeError: If ``noveum_trace.init()`` has not been called and no
-            explicit ``client`` is passed.
         ImportError: If ``openai-agents`` is not installed.
         TypeError: If ``api_key`` / ``project`` are passed (configure those via
             ``noveum_trace.init(...)``).
@@ -729,15 +727,7 @@ def setup_openai_agents_tracing(
 
     from agents import add_trace_processor, set_trace_processors
 
-    from noveum_trace import is_initialized
-
     with _setup_lock:
-        # Checked under the lock teardown takes, so shutdown cannot slip in between.
-        if kwargs.get("client") is None and not is_initialized():
-            raise RuntimeError(
-                "Noveum tracing is not initialized. Call noveum_trace.init() "
-                "before setup_openai_agents_tracing() (or pass an explicit client=)."
-            )
         # A second setup (init() switch plus a manual call) would record every span twice.
         existing = _registered_processor
         if existing is not None and _still_registered(existing):
