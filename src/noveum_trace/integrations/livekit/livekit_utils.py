@@ -23,6 +23,7 @@ from noveum_trace.integrations.livekit.livekit_constants import (
     MAX_CONVERSATION_HISTORY,
     MAX_PENDING_FUNCTION_CALLS,
     MAX_PENDING_FUNCTION_OUTPUTS,
+    REASONING_IN_TOTAL_PROVIDERS,
     STT_CONFIDENCE_DEFAULT_VALUE,
     STT_END_TIME_DEFAULT_VALUE,
     STT_IS_PRIMARY_SPEAKER_DEFAULT_VALUE,
@@ -1489,3 +1490,63 @@ def serialize_function_calls(function_calls: list[Any]) -> list[dict[str, Any]]:
             continue
 
     return serialized
+
+
+def _token_count(value: Any) -> Optional[int]:
+    """A token count as an int, or None when it is absent or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+        return None
+    return int(value)
+
+
+def llm_reasoning_tokens(
+    *,
+    prompt_tokens: Any,
+    completion_tokens: Any,
+    total_tokens: Any,
+    native_reasoning: Any,
+    provider: Any = "",
+    model: Any = "",
+) -> tuple[Optional[int], int]:
+    """
+    Reasoning tokens for one LLM request, and its billable output tokens:
+    ``completion_tokens`` plus any reasoning the provider left out of it.
+
+    - A native ``reasoning_tokens`` count is used as is. It is inside
+      completion, unless ``total == prompt + completion + reasoning`` shows the
+      provider reports it separately.
+    - Without one, reasoning is derived as ``total - prompt - completion``, but
+      only for Gemini, whose older plugins report thoughts in the total alone,
+      and only when all three counts are present and the total is non-zero
+      (the Gemini plugin reports a missing total as 0). Other providers'
+      totals can hold cache or tool tokens, so no reasoning is reported for
+      them.
+
+    Reasoning is ``None`` when there is nothing to report. A missing or
+    malformed completion count bills as 0. Never raises on malformed counts.
+    """
+    prompt = _token_count(prompt_tokens)
+    completion = _token_count(completion_tokens)
+    total = _token_count(total_tokens)
+    native = _token_count(native_reasoning)
+
+    billable = completion or 0
+
+    if native is not None and native > 0:
+        disjoint = (
+            prompt is not None
+            and completion is not None
+            and total is not None
+            and total == prompt + completion + native
+        )
+        return native, billable + native if disjoint else billable
+
+    hint = f"{provider or ''} {model or ''}".lower()
+    if not any(name in hint for name in REASONING_IN_TOTAL_PROVIDERS):
+        return None, billable
+    if prompt is None or completion is None or not total:
+        return None, billable
+    derived = max(0, total - prompt - completion)
+    return derived, billable + derived

@@ -11,6 +11,7 @@ Tests the session tracing functionality in livekit_session.py:
 import asyncio
 from collections.abc import Generator
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -1916,3 +1917,257 @@ class TestTraceCreationEdgeCases:
                             await manager.session.start(mock_agent)
 
             mock_client.finish_trace.assert_called_once()
+
+
+GEMINI = Mock(model_name="gemini-3.8-flash", model_provider="google")
+
+
+@pytest.mark.skipif(
+    not LIVEKIT_SESSION_AVAILABLE, reason="LiveKit session not available"
+)
+class TestBuildLLMMetrics:
+    """Test token attributes derived from metrics_collected LLM metrics."""
+
+    @staticmethod
+    def _metrics(**kwargs: Any) -> Mock:
+        metrics = Mock(spec=[])
+        for key, value in kwargs.items():
+            setattr(metrics, key, value)
+        return metrics
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_reasoning_tokens_derived_from_total(self, mock_session: Mock) -> None:
+        """Gemini-style metrics: thoughts are only visible inside total_tokens."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162, metadata=GEMINI
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.input_tokens"] == 18
+        assert result["llm.output_tokens"] == 18
+        assert result["llm.total_tokens"] == 162
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_model_falls_back_to_the_session_llm_without_metadata(
+        self, mock_session: Mock
+    ) -> None:
+        """livekit-agents before 1.2.14: no metadata, so the session's LLM names the model."""
+        mock_session.llm = Mock(model="gemini-3.8-flash", provider="google")
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.model"] == "gemini-3.8-flash"
+        assert result["llm.provider"] == "google"
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_model_anywhere_records_no_reasoning(self, mock_session: Mock) -> None:
+        """A Mock LLM has no string model name, so the derivation stays off."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert "llm.model" not in result
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_gemini_reasoning_zero_when_total_matches(self, mock_session: Mock) -> None:
+        """Gemini with thinking off: total equals prompt plus completion."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=20, completion_tokens=10, total_tokens=30, metadata=GEMINI
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.total_tokens"] == 30
+        assert result["llm.reasoning_tokens"] == 0
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_derived_reasoning_for_other_providers(self, mock_session: Mock) -> None:
+        """A non-Gemini total can hold cache or tool tokens, so nothing is derived."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=4,
+            completion_tokens=120,
+            total_tokens=1224,
+            metadata=Mock(model_name="claude-sonnet", model_provider="aws"),
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_reasoning_tokens_when_total_absent(self, mock_session: Mock) -> None:
+        """No total or reasoning attribute when the metrics lack total_tokens."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(prompt_tokens=18, completion_tokens=18, metadata=GEMINI)
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.input_tokens"] == 18
+        assert result["llm.output_tokens"] == 18
+        assert "llm.total_tokens" not in result
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_derived_reasoning_when_prompt_missing(self, mock_session: Mock) -> None:
+        """A missing prompt count is not read as zero."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=None, completion_tokens=40, total_tokens=4040, metadata=GEMINI
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_non_numeric_counts_do_not_raise(self, mock_session: Mock) -> None:
+        """Malformed counts leave reasoning out instead of dropping the metrics."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens="18",
+            completion_tokens="18",
+            total_tokens="162",
+            metadata=GEMINI,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert "llm.reasoning_tokens" not in result
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_native_reasoning_tokens_preferred(self, mock_session: Mock) -> None:
+        """Newer plugins: completion includes thoughts, reasoning_tokens carries them."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            completion_tokens=144,
+            total_tokens=162,
+            reasoning_tokens=126,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.output_tokens"] == 144
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_float_native_reasoning_accepted(self, mock_session: Mock) -> None:
+        """A native count that arrives as a float is still used."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            completion_tokens=144,
+            total_tokens=162,
+            reasoning_tokens=126.0,
+            metadata=GEMINI,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_zero_native_reasoning_falls_back_to_difference(
+        self, mock_session: Mock
+    ) -> None:
+        """On Gemini, a reasoning_tokens field left at 0 does not hide thoughts."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            completion_tokens=18,
+            total_tokens=162,
+            reasoning_tokens=0,
+            metadata=GEMINI,
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.reasoning_tokens"] == 126
+
+    @pytest.mark.parametrize(
+        ("provider", "usage", "expected_output"),
+        [
+            ("google", {"completion_tokens": 18, "total_tokens": 162}, 144),
+            (
+                "google",
+                {
+                    "completion_tokens": 144,
+                    "total_tokens": 162,
+                    "reasoning_tokens": 126,
+                },
+                144,
+            ),
+            (
+                "google",
+                {"completion_tokens": 18, "total_tokens": 162, "reasoning_tokens": 0},
+                144,
+            ),
+            ("google", {"completion_tokens": 10, "total_tokens": 28}, 10),
+            (
+                "xai",
+                {"completion_tokens": 9, "total_tokens": 121, "reasoning_tokens": 94},
+                103,
+            ),
+            ("aws", {"completion_tokens": 120, "total_tokens": 1242}, 120),
+        ],
+    )
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_cost_estimate_bills_reasoning_once(
+        self,
+        mock_session: Mock,
+        provider: str,
+        usage: dict[str, Any],
+        expected_output: int,
+    ) -> None:
+        """Reasoning outside completion is added to output for cost, once."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18,
+            metadata=Mock(model_name="some-model", model_provider=provider),
+            **usage,
+        )
+
+        with patch(
+            "noveum_trace.utils.llm_utils.estimate_cost",
+            return_value={"input_cost": 0, "output_cost": 0, "total_cost": 0},
+        ) as estimate:
+            manager._build_llm_metrics(metrics)
+
+        assert estimate.call_args.kwargs["output_tokens"] == expected_output
+        assert estimate.call_args.kwargs["input_tokens"] == 18
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_merge_sums_reasoning_tokens(self, mock_session: Mock) -> None:
+        """A speech with a tool call keeps reasoning from every request."""
+        manager = _LiveKitTracingManager(session=mock_session)
+        first = manager._build_llm_metrics(
+            self._metrics(
+                prompt_tokens=18, completion_tokens=10, total_tokens=78, metadata=GEMINI
+            )
+        )
+        second = manager._build_llm_metrics(
+            self._metrics(
+                prompt_tokens=40, completion_tokens=20, total_tokens=90, metadata=GEMINI
+            )
+        )
+
+        merged = manager._merge_llm_metrics(first, second)
+
+        assert merged["llm.input_tokens"] == 58
+        assert merged["llm.output_tokens"] == 30
+        assert merged["llm.total_tokens"] == 168
+        assert merged["llm.reasoning_tokens"] == 80

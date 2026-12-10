@@ -37,6 +37,10 @@ LLM_TEMPERATURE_DEFAULT_VALUE = None
 LLM_TOP_P_DEFAULT_VALUE = None
 LLM_MAX_TOKENS_DEFAULT_VALUE = None
 
+# Providers whose total token count holds thinking tokens that completion
+# excludes, so total - prompt - completion is the reasoning count.
+REASONING_IN_TOTAL_PROVIDERS = ("google", "gemini")
+
 # Maximum buffer sizes to prevent memory growth and oversized attributes
 # Note: Larger values allow more context but increase memory usage and attribute sizes
 MAX_CONVERSATION_HISTORY = 1000  # Increased for larger conversation context
