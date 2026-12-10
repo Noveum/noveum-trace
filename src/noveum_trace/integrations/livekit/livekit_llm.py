@@ -233,6 +233,7 @@ class _WrappedLLMStream:
         self._response_content = ""
         self._tool_calls: list[FunctionToolCall] = []
         self._usage: Optional[CompletionUsage] = None
+        self._reasoning_result: Optional[tuple[Optional[int], int]] = None
         self._request_id: Optional[str] = None
         self._response_role: Optional[str] = None
 
@@ -623,15 +624,19 @@ class _WrappedLLMStream:
     def _reasoning_tokens(
         self, attributes: dict[str, Any]
     ) -> tuple[Optional[int], int]:
-        """Reasoning tokens, and how many of them completion_tokens leaves out."""
-        return llm_reasoning_tokens(
-            prompt_tokens=getattr(self._usage, "prompt_tokens", None),
-            completion_tokens=getattr(self._usage, "completion_tokens", None),
-            total_tokens=getattr(self._usage, "total_tokens", None),
-            native_reasoning=getattr(self._usage, "reasoning_tokens", None),
-            provider=attributes.get("llm.provider", ""),
-            model=attributes.get("llm.model", ""),
-        )
+        """Reasoning tokens and billable output tokens, computed once per span."""
+        cached = self._reasoning_result
+        if cached is None:
+            cached = llm_reasoning_tokens(
+                prompt_tokens=getattr(self._usage, "prompt_tokens", None),
+                completion_tokens=getattr(self._usage, "completion_tokens", None),
+                total_tokens=getattr(self._usage, "total_tokens", None),
+                native_reasoning=getattr(self._usage, "reasoning_tokens", None),
+                provider=attributes.get("llm.provider", ""),
+                model=attributes.get("llm.model", ""),
+            )
+            self._reasoning_result = cached
+        return cached
 
     def _add_timing_metrics(self, attributes: dict[str, Any], duration: float) -> None:
         """Add timing metrics."""
@@ -662,15 +667,11 @@ class _WrappedLLMStream:
             if not model or not isinstance(model, str):
                 model = LLM_MODEL_DEFAULT_VALUE
 
-            _, reasoning_outside_completion = self._reasoning_tokens(attributes)
-            completion = self._usage.completion_tokens
+            _, billable_output = self._reasoning_tokens(attributes)
             cost_info = estimate_cost(
                 model=model,
                 input_tokens=self._usage.prompt_tokens,
-                output_tokens=(
-                    completion if isinstance(completion, (int, float)) else 0
-                )
-                + reasoning_outside_completion,
+                output_tokens=billable_output,
             )
 
             attributes["llm.cost.input"] = cost_info.get("input_cost", 0)

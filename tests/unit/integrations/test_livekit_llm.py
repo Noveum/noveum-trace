@@ -10,6 +10,7 @@ from noveum_trace.integrations.livekit.livekit_llm import (
     LiveKitLLMWrapper,
     _WrappedLLMStream,
 )
+from noveum_trace.integrations.livekit.livekit_utils import llm_reasoning_tokens
 
 
 class AsyncStreamMock:
@@ -589,6 +590,31 @@ class TestTokenMetrics:
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes["llm.reasoning_tokens"] == 0
+
+    def test_gemini_missing_total_reports_no_reasoning(self, wrapped_stream):
+        """The Gemini plugin reports a missing total as 0: reasoning is unknown."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=10, prompt_tokens=20, total_tokens=0, spec=[]
+        )
+        attributes = {"llm.model": "gemini-3.1-flash-lite"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert "llm.reasoning_tokens" not in attributes
+
+    def test_reasoning_is_computed_once_per_span(self, wrapped_stream):
+        """Token attributes and cost read the same reasoning result."""
+        wrapped_stream._usage = Mock(
+            completion_tokens=18, prompt_tokens=18, total_tokens=162, spec=[]
+        )
+        attributes = {"llm.model": "gemini-3.8-flash"}
+        with patch(
+            "noveum_trace.integrations.livekit.livekit_llm.llm_reasoning_tokens",
+            wraps=llm_reasoning_tokens,
+        ) as helper:
+            wrapped_stream._add_token_metrics(attributes)
+            wrapped_stream._add_cost_metrics(attributes)
+        assert helper.call_count == 1
+        assert attributes["llm.reasoning_tokens"] == 126
 
     def test_reasoning_tokens_never_negative(self, wrapped_stream):
         """A total below prompt plus completion clamps to 0."""

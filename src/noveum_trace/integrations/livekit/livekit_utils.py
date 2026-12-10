@@ -1511,24 +1511,28 @@ def llm_reasoning_tokens(
     model: Any = "",
 ) -> tuple[Optional[int], int]:
     """
-    Reasoning tokens for one LLM request, and how many of them sit outside
-    ``completion_tokens`` (and so must be added to it to get billable output).
+    Reasoning tokens for one LLM request, and its billable output tokens:
+    ``completion_tokens`` plus any reasoning the provider left out of it.
 
     - A native ``reasoning_tokens`` count is used as is. It is inside
       completion, unless ``total == prompt + completion + reasoning`` shows the
       provider reports it separately.
     - Without one, reasoning is derived as ``total - prompt - completion``, but
       only for Gemini, whose older plugins report thoughts in the total alone,
-      and only when all three counts are present. Other providers' totals can
-      hold cache or tool tokens, so no reasoning is reported for them.
+      and only when all three counts are present and the total is non-zero
+      (the Gemini plugin reports a missing total as 0). Other providers'
+      totals can hold cache or tool tokens, so no reasoning is reported for
+      them.
 
-    Returns ``(None, 0)`` when there is nothing to report. Never raises on
-    malformed counts.
+    Reasoning is ``None`` when there is nothing to report. A missing or
+    malformed completion count bills as 0. Never raises on malformed counts.
     """
     prompt = _token_count(prompt_tokens)
     completion = _token_count(completion_tokens)
     total = _token_count(total_tokens)
     native = _token_count(native_reasoning)
+
+    billable = completion or 0
 
     if native is not None and native > 0:
         disjoint = (
@@ -1537,12 +1541,12 @@ def llm_reasoning_tokens(
             and total is not None
             and total == prompt + completion + native
         )
-        return native, native if disjoint else 0
+        return native, billable + native if disjoint else billable
 
     hint = f"{provider or ''} {model or ''}".lower()
     if not any(name in hint for name in REASONING_IN_TOTAL_PROVIDERS):
-        return None, 0
-    if prompt is None or completion is None or total is None:
-        return None, 0
+        return None, billable
+    if prompt is None or completion is None or not total:
+        return None, billable
     derived = max(0, total - prompt - completion)
-    return derived, derived
+    return derived, billable + derived

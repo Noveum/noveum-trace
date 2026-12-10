@@ -611,7 +611,7 @@ class _LiveKitTracingManager:
             if model_provider:
                 llm_metrics["llm.provider"] = model_provider
 
-        reasoning, unreported_reasoning = llm_reasoning_tokens(
+        reasoning, billable_output = llm_reasoning_tokens(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -639,11 +639,11 @@ class _LiveKitTracingManager:
         if cancelled is not None:
             llm_metrics["llm.cancelled"] = cancelled
 
-        self._add_llm_cost_metrics(llm_metrics, unreported_reasoning)
+        self._add_llm_cost_metrics(llm_metrics, billable_output)
         return llm_metrics
 
     def _add_llm_cost_metrics(
-        self, llm_metrics: dict[str, Any], unreported_reasoning: int = 0
+        self, llm_metrics: dict[str, Any], billable_output: Optional[int] = None
     ) -> None:
         if (
             llm_metrics.get("llm.model")
@@ -656,13 +656,15 @@ class _LiveKitTracingManager:
                     llm_metrics["llm.model"],
                     input_tokens=llm_metrics.get("llm.input_tokens", 0),
                     output_tokens=(
-                        llm_metrics["llm.output_tokens"]
-                        if isinstance(
-                            llm_metrics.get("llm.output_tokens"), (int, float)
-                        )
-                        else 0
-                    )
-                    + unreported_reasoning,
+                        billable_output
+                        if billable_output is not None
+                        else llm_reasoning_tokens(
+                            prompt_tokens=None,
+                            completion_tokens=llm_metrics.get("llm.output_tokens"),
+                            total_tokens=None,
+                            native_reasoning=None,
+                        )[1]
+                    ),
                 )
                 llm_metrics["llm.cost.input"] = cost_info.get("input_cost", 0)
                 llm_metrics["llm.cost.output"] = cost_info.get("output_cost", 0)
