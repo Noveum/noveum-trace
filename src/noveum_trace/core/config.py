@@ -7,7 +7,8 @@ environment variables, configuration files, and programmatic configuration.
 
 import json
 import os
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -135,6 +136,17 @@ class IntegrationConfig:
     llamaindex: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
     openai: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
     anthropic: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
+
+    def is_enabled(self, name: str) -> bool:
+        settings = getattr(self, name)
+        if not isinstance(settings, dict):
+            raise ConfigurationError(
+                f"integrations.{name} must be a mapping such as "
+                f"{{'enabled': True}}, got {settings!r}"
+            )
+        return _parse_config_bool(
+            settings.get("enabled", False), field_name=f"integrations.{name}.enabled"
+        )
 
 
 @dataclass
@@ -525,6 +537,16 @@ class Config:
         if "integrations" in data:
             integrations_data = data["integrations"]
             if isinstance(integrations_data, dict):
+                known = [f.name for f in fields(IntegrationConfig)]
+                unknown = sorted(str(k) for k in set(integrations_data) - set(known))
+                if unknown:
+                    # A typo'd switch would otherwise turn nothing on, silently.
+                    warnings.warn(
+                        f"integrations: {', '.join(unknown)} not "
+                        f"recognised and ignored; valid names: {', '.join(known)}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 config.integrations = IntegrationConfig(
                     langchain=integrations_data.get("langchain", {"enabled": False}),
                     llamaindex=integrations_data.get("llamaindex", {"enabled": False}),

@@ -39,7 +39,9 @@ __author__ = "Noveum Team"
 __email__ = "engineering@noveum.ai"
 __license__ = "Apache-2.0"
 
+import importlib
 import os
+import sys
 import threading
 import warnings
 from typing import Any, Optional
@@ -82,7 +84,12 @@ from noveum_trace.context_managers import (
 
 # Core imports
 from noveum_trace.core.client import NoveumClient
-from noveum_trace.core.config import DEFAULT_ENDPOINT, configure, get_config
+from noveum_trace.core.config import (
+    DEFAULT_ENDPOINT,
+    _parse_config_bool,
+    configure,
+    get_config,
+)
 from noveum_trace.core.context import (
     ContextualTrace,
     get_current_span,
@@ -124,6 +131,103 @@ from noveum_trace.utils.exceptions import (
 _client: Optional[NoveumClient] = None
 _client_lock = threading.Lock()
 
+# Switch name -> (module, setup function, pip extra, availability flag or None,
+# teardown function)
+_WIRED_INTEGRATIONS = {
+    "llamaindex": (
+        "noveum_trace.integrations.llamaindex",
+        "setup_llamaindex_tracing",
+        "llamaindex",
+        None,
+        "teardown_llamaindex_tracing",
+    ),
+    "openai": (
+        "noveum_trace.integrations.openai_agents.processor",
+        "setup_openai_agents_tracing",
+        "openai-agents",
+        "OPENAI_AGENTS_AVAILABLE",
+        "teardown_openai_agents_tracing",
+    ),
+}
+
+
+# Switches with nothing to set up -> what to do instead
+_UNWIRED_INTEGRATIONS = {
+    "langchain": "pass NoveumTraceCallbackHandler to your LangChain calls instead",
+    "anthropic": "there is no anthropic integration yet",
+}
+
+
+def _warn_integration_skipped(name: str, reason: str) -> None:
+    # stacklevel 4 points at the caller's init() line.
+    warnings.warn(
+        f"integrations.{name} was not turned on: {reason}", UserWarning, stacklevel=4
+    )
+
+
+def _integration_options(name: str, settings: dict[str, Any]) -> dict[str, Any]:
+    # YAML/env values may be strings: "false" must not reach setup as truthy.
+    options = {k: v for k, v in settings.items() if k != "enabled"}
+    for key, value in options.items():
+        if key.startswith("capture_") or key == "replace_processors":
+            options[key] = _parse_config_bool(
+                value, field_name=f"integrations.{name}.{key}"
+            )
+    return options
+
+
+def _setup_enabled_integrations() -> None:
+    # Warn and skip on any problem: an integration switch must not stop the app.
+    integrations = get_config().integrations
+    for name in (*_UNWIRED_INTEGRATIONS, *_WIRED_INTEGRATIONS):
+        try:
+            enabled = integrations.is_enabled(name)
+        except ConfigurationError as exc:
+            _warn_integration_skipped(name, str(exc))
+            continue
+        if not enabled:
+            continue
+        if name in _UNWIRED_INTEGRATIONS:
+            _warn_integration_skipped(name, _UNWIRED_INTEGRATIONS[name])
+            continue
+        module_name, setup_name, extra, flag, _ = _WIRED_INTEGRATIONS[name]
+        hint = f'install with: pip install "noveum-trace[{extra}]"'
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError as exc:
+            _warn_integration_skipped(
+                name, f"its package is missing or incompatible ({exc}); {hint}"
+            )
+            continue
+        if flag is not None and not getattr(module, flag):
+            _warn_integration_skipped(name, f"its package is not installed; {hint}")
+            continue
+        try:
+            options = _integration_options(name, getattr(integrations, name))
+        except ConfigurationError as exc:
+            _warn_integration_skipped(name, str(exc))
+            continue
+        try:
+            getattr(module, setup_name)(**options)
+        except Exception as exc:
+            _warn_integration_skipped(name, f"{setup_name}() failed: {exc!r}")
+
+
+def _teardown_integrations() -> None:
+    # A module never imported registered nothing; don't import it just to check.
+    for name, (module_name, *_, teardown_name) in _WIRED_INTEGRATIONS.items():
+        teardown = getattr(sys.modules.get(module_name), teardown_name, None)
+        if teardown is None:
+            continue
+        try:
+            teardown()
+        except Exception as exc:
+            warnings.warn(
+                f"integrations.{name}: {teardown_name}() failed: {exc!r}",
+                UserWarning,
+                stacklevel=3,
+            )
+
 
 def init(
     project: Optional[str] = None,
@@ -160,7 +264,14 @@ def init(
                  - transport_config: Transport layer configuration
                  - tracing_config: Tracing behavior configuration
                  - security_config: Security settings configuration
-                 - integrations_config: Integration settings
+                 - integrations_config: Turn on integrations at init. "llamaindex"
+                   calls setup_llamaindex_tracing(); "openai" calls
+                   setup_openai_agents_tracing() (OpenAI Agents SDK only). Other
+                   keys are passed to that function, e.g.
+                   {"llamaindex": {"enabled": True, "capture_embedding_chunks": True}}.
+                   An integration that cannot be turned on (package missing,
+                   setup error, or "langchain"/"anthropic") is skipped with a
+                   warning; init() still succeeds.
 
     Example:
         >>> import noveum_trace
@@ -314,13 +425,17 @@ def init(
                 _unregister_client()
                 raise
 
+    # Outside the lock: integration setups call is_initialized(), which takes it.
+    _setup_enabled_integrations()
+
 
 def shutdown() -> None:
     """
     Shutdown the Noveum Trace SDK.
 
     This function flushes any pending traces and cleanly shuts down
-    the tracing client.
+    the tracing client. Integration handlers that setup_llamaindex_tracing()
+    or setup_openai_agents_tracing() registered are removed.
     """
     global _client
     with _client_lock:
@@ -346,6 +461,10 @@ def shutdown() -> None:
             from noveum_trace.core import _unregister_client
 
             _unregister_client()
+
+    # After the client is gone (a LlamaIndex setup racing this refuses), outside the
+    # lock (a processor's final flush calls is_initialized(), which takes it).
+    _teardown_integrations()
 
 
 def flush() -> None:

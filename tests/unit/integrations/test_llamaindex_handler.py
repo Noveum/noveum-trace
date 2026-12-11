@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import warnings
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -25,12 +26,21 @@ _src = Path(__file__).parents[3] / "src"
 if str(_src) not in sys.path:
     sys.path.insert(0, str(_src))
 
+from noveum_trace.integrations.llamaindex import handler as handler_module  # noqa: E402
 from noveum_trace.integrations.llamaindex import utils  # noqa: E402
 from noveum_trace.integrations.llamaindex.handler import (  # noqa: E402
     NoveumLlamaIndexEventHandler,
     NoveumLlamaIndexSpanHandler,
     setup_llamaindex_tracing,
+    teardown_llamaindex_tracing,
 )
+
+
+@pytest.fixture(autouse=True)
+def _forget_registered_handlers():
+    yield
+    handler_module._registered.clear()
+
 
 _BOUND_ARGS = inspect.signature(lambda: None).bind()
 _RID = "RetrieverQueryEngine.query-11111111-1111-1111-1111-111111111111"
@@ -346,6 +356,156 @@ class TestSetup:
         assert isinstance(handler, NoveumLlamaIndexSpanHandler)
         dispatcher.add_span_handler.assert_called_once()
         dispatcher.add_event_handler.assert_called_once()
+
+    @staticmethod
+    def _recording_dispatcher() -> MagicMock:
+        dispatcher = MagicMock()
+        dispatcher.span_handlers, dispatcher.event_handlers = [], []
+        dispatcher.add_span_handler.side_effect = dispatcher.span_handlers.append
+        dispatcher.add_event_handler.side_effect = dispatcher.event_handlers.append
+        return dispatcher
+
+    def test_second_setup_narrows_capture_quietly(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        client = _make_client()
+        first = setup_llamaindex_tracing(client=client, dispatcher=dispatcher)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            second = setup_llamaindex_tracing(
+                client=client,
+                dispatcher=dispatcher,
+                capture_inputs=False,
+                capture_outputs=False,
+                capture_llm_messages=False,
+            )
+        assert second is first
+        dispatcher.add_span_handler.assert_called_once()
+        dispatcher.add_event_handler.assert_called_once()
+        event_handler = dispatcher.event_handlers[0]
+        assert not event_handler.capture_inputs
+        assert not event_handler.capture_outputs
+        assert not event_handler.capture_llm_messages
+
+    def test_second_setup_never_widens_capture(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        client = _make_client()
+        setup_llamaindex_tracing(
+            client=client, dispatcher=dispatcher, capture_outputs=False
+        )
+        with pytest.warns(UserWarning, match="not applied: capture_outputs"):
+            setup_llamaindex_tracing(
+                client=client, dispatcher=dispatcher, capture_outputs=True
+            )
+        assert not dispatcher.event_handlers[0].capture_outputs
+
+    def test_second_setup_leaves_options_it_does_not_pass(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        client = _make_client()
+        setup_llamaindex_tracing(
+            client=client, dispatcher=dispatcher, capture_embedding_chunks=True
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            setup_llamaindex_tracing(client=client, dispatcher=dispatcher)
+        assert dispatcher.event_handlers[0].capture_embedding_chunks
+
+    def test_repeat_setup_with_same_options_is_quiet(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        client = _make_client()
+        setup_llamaindex_tracing(client=client, dispatcher=dispatcher)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            setup_llamaindex_tracing(client=client, dispatcher=dispatcher)
+
+    def test_setup_on_child_sees_handler_on_parent_dispatcher(self) -> None:
+        from llama_index.core.instrumentation import get_dispatcher
+
+        root = get_dispatcher()
+        child = get_dispatcher("noveum_test_child")
+        before = list(root.span_handlers), list(root.event_handlers)
+        child_before = list(child.span_handlers)
+        client = _make_client()
+        try:
+            first = setup_llamaindex_tracing(client=client)
+            second = setup_llamaindex_tracing(
+                client=client, dispatcher=child, capture_outputs=False
+            )
+            assert second is first
+            assert child.span_handlers == child_before
+            noveum_events = [
+                h
+                for h in root.event_handlers
+                if isinstance(h, NoveumLlamaIndexEventHandler)
+            ]
+            assert [h.capture_outputs for h in noveum_events] == [False]
+        finally:
+            root.span_handlers[:] = before[0]
+            root.event_handlers[:] = before[1]
+
+    def test_teardown_removes_only_handlers_setup_added(self) -> None:
+        dispatcher = self._recording_dispatcher()
+        other_span, other_event = MagicMock(), MagicMock()
+        dispatcher.span_handlers.append(other_span)
+        dispatcher.event_handlers.append(other_event)
+        setup_llamaindex_tracing(client=_make_client(), dispatcher=dispatcher)
+
+        teardown_llamaindex_tracing()
+
+        assert dispatcher.span_handlers == [other_span]
+        assert dispatcher.event_handlers == [other_event]
+        # Setup after teardown registers fresh handlers instead of reusing.
+        setup_llamaindex_tracing(client=_make_client(), dispatcher=dispatcher)
+        assert len(dispatcher.span_handlers) == 2
+
+    def test_shutdown_removes_switch_handlers_and_their_narrowing(
+        self, monkeypatch
+    ) -> None:
+        # Review case: after shutdown, re-init decides capture from scratch.
+        from llama_index.core.instrumentation import get_dispatcher
+
+        import noveum_trace
+        from noveum_trace.core import config as config_module
+
+        root = get_dispatcher()
+        before = list(root.span_handlers), list(root.event_handlers)
+        monkeypatch.setattr(noveum_trace, "_client", None)
+        monkeypatch.setattr(config_module, "_config", None)
+
+        def init(integrations):
+            noveum_trace.init(
+                project="p", api_key="k", integrations_config=integrations
+            )
+
+        def noveum_events():
+            return [
+                h
+                for h in root.event_handlers
+                if isinstance(h, NoveumLlamaIndexEventHandler)
+            ]
+
+        try:
+            init({"llamaindex": {"enabled": True}})
+            setup_llamaindex_tracing(capture_outputs=False)
+            noveum_trace.shutdown()
+            assert noveum_events() == []
+            assert not any(
+                isinstance(h, NoveumLlamaIndexSpanHandler) for h in root.span_handlers
+            )
+
+            init({})  # switch off: nothing traces
+            assert noveum_events() == []
+            noveum_trace.shutdown()
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                init({"llamaindex": {"enabled": True}})
+            events = noveum_events()
+            assert len(events) == 1
+            assert events[0].capture_outputs  # narrowing ended with shutdown
+        finally:
+            noveum_trace.shutdown()
+            root.span_handlers[:] = before[0]
+            root.event_handlers[:] = before[1]
 
     def test_setup_requires_initialization(self, monkeypatch) -> None:
         import noveum_trace

@@ -139,9 +139,9 @@ class TestConfigMerging:
 
             config_data = {
                 "integrations": {
-                    "langchain": {
+                    "llamaindex": {
                         "enabled": True,
-                        "auto_trace": True,
+                        "capture_embedding_chunks": True,
                     },
                     "openai": {
                         "enabled": True,
@@ -156,8 +156,8 @@ class TestConfigMerging:
             assert config.api_key == "env-key"
 
             # Nested integration overrides applied
-            assert config.integrations.langchain["enabled"] is True
-            assert config.integrations.langchain["auto_trace"] is True
+            assert config.integrations.llamaindex["enabled"] is True
+            assert config.integrations.llamaindex["capture_embedding_chunks"] is True
             assert config.integrations.openai["enabled"] is True
 
             # Other integrations remain default

@@ -50,9 +50,11 @@ processor and no flag here can recover them.
 from noveum_trace.integrations.openai_agents.processor import (
     NoveumTraceProcessor,
     setup_openai_agents_tracing,
+    teardown_openai_agents_tracing,
 )
 
 __all__ = [
     "NoveumTraceProcessor",
     "setup_openai_agents_tracing",
+    "teardown_openai_agents_tracing",
 ]

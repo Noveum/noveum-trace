@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.6.x] — Current (2026)
 
+### Unreleased
+
+- **`integrations_config` switches now do something.** They used to be stored and never read, so `enabled: True` turned nothing on. Now `noveum_trace.init()` acts on them: `{"llamaindex": {"enabled": True}}` calls `setup_llamaindex_tracing()`, and `{"openai": {"enabled": True}}` calls `setup_openai_agents_tracing()` (OpenAI Agents SDK only, not plain `openai` client calls). Other keys under a switch are passed to that function as options. If an integration cannot be turned on (package not installed, setup error, or a switch that is not a mapping such as `{"llamaindex": True}`), `init()` warns and skips it; the SDK still starts.
+- **Enabling `langchain` or `anthropic` now warns.** Neither has a setup to call: for LangChain, pass `NoveumTraceCallbackHandler` to your calls; there is no Anthropic integration yet. `init()` still succeeds.
+- **`setup_llamaindex_tracing()` and `setup_openai_agents_tracing()` no longer register twice.** Calling one again (for example, the `init()` switch plus your own call) reuses what is already registered instead of recording every span twice. A second call can only reduce capture: `capture_*` options it sets to `False` are applied to the existing handler, options it does not pass are left alone, and asking to turn capture on is refused with a warning. So turning on a switch never widens what an existing manual call opted out of. If something has since removed the Noveum processor from the Agents SDK, the call registers a new one.
+- **`shutdown()` now removes what `setup_llamaindex_tracing()` and `setup_openai_agents_tracing()` registered**, whether the `init()` switch or your own call set it up. Only Noveum's handlers are removed; your own processors and dispatcher handlers stay. After `shutdown()` and `init()` again, a manual setup is gone: call it again, including any `capture_*=False` opt-out, after each `init()`.
+
 ### 1.6.0
 
 - **Large traces are no longer rejected.** A trace bigger than `transport_config["max_request_bytes"]` (default 8 MiB) is split into chunks and posted one at a time to `/v1/traces/chunks`; the platform assembles them into a single trace. Long voice calls that used to fail with `413 Payload Too Large` now upload. Requires a Noveum platform that serves `/v1/traces/chunks` (Noveum cloud does from Nov 24, 2026).

@@ -9,6 +9,8 @@ optional ``openai-agents`` dependency installed.
 from __future__ import annotations
 
 import sys
+import types
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +22,7 @@ _src = Path(__file__).parents[3] / "src"
 if str(_src) not in sys.path:
     sys.path.insert(0, str(_src))
 
+import noveum_trace  # noqa: E402
 from noveum_trace.integrations._common import coerce_datetime  # noqa: E402
 
 # isort: off
@@ -31,6 +34,7 @@ from noveum_trace.integrations.openai_agents import (  # noqa: E402
 from noveum_trace.integrations.openai_agents.processor import (  # noqa: E402
     NoveumTraceProcessor,
     setup_openai_agents_tracing,
+    teardown_openai_agents_tracing,
 )
 
 # ---------------------------------------------------------------------------
@@ -395,6 +399,136 @@ class TestErrorsAndLifecycle:
 
 
 class TestSetupFactory:
+    @pytest.fixture
+    def fake_agents(self, monkeypatch):
+        # Mirrors the Agents SDK: one provider holding a tuple of processors.
+        multi = SimpleNamespace(_processors=())
+        provider = SimpleNamespace(_multi_processor=multi)
+
+        def add(p):
+            multi._processors += (p,)
+
+        def set_all(ps):
+            multi._processors = tuple(ps)
+
+        agents = types.ModuleType("agents")
+        agents.add_trace_processor = MagicMock(side_effect=add)
+        agents.set_trace_processors = MagicMock(side_effect=set_all)
+        tracing = types.ModuleType("agents.tracing")
+        tracing.get_trace_provider = lambda: provider
+        agents.tracing = tracing
+        monkeypatch.setitem(sys.modules, "agents", agents)
+        monkeypatch.setitem(sys.modules, "agents.tracing", tracing)
+        monkeypatch.setattr(processor_module, "OPENAI_AGENTS_AVAILABLE", True)
+        monkeypatch.setattr(processor_module, "_registered_processor", None)
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
+        return agents
+
+    def test_setup_before_init_finds_client_later(
+        self, fake_agents, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: False)
+        processor = setup_openai_agents_tracing()
+        fake_agents.add_trace_processor.assert_called_once_with(processor)
+        assert processor._get_client() is None  # idle until init()
+
+        client = MagicMock()
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
+        monkeypatch.setattr(noveum_trace, "get_client", lambda: client)
+        assert processor._get_client() is client
+
+    def test_setup_with_explicit_client_before_init(
+        self, fake_agents, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: False)
+        processor = setup_openai_agents_tracing(client=MagicMock())
+        fake_agents.add_trace_processor.assert_called_once_with(processor)
+
+    def test_second_setup_narrows_capture_quietly(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            second = setup_openai_agents_tracing(
+                capture_inputs=False,
+                capture_outputs=False,
+                capture_llm_messages=False,
+            )
+        assert second is first
+        fake_agents.add_trace_processor.assert_called_once_with(first)
+        assert not first.capture_inputs
+        assert not first.capture_outputs
+        assert not first.capture_llm_messages
+        assert first.capture_cost  # not mentioned, so unchanged
+
+    def test_second_setup_never_widens_capture(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing(capture_outputs=False)
+        with pytest.warns(UserWarning, match="not applied: capture_outputs"):
+            setup_openai_agents_tracing(capture_outputs=True)
+        assert not first.capture_outputs
+
+    def test_repeat_setup_is_quiet_and_keeps_earlier_narrowing(
+        self, fake_agents
+    ) -> None:
+        first = setup_openai_agents_tracing(capture_outputs=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            setup_openai_agents_tracing(capture_outputs=False)
+            setup_openai_agents_tracing()  # e.g. init() again with the switch on
+        assert not first.capture_outputs
+
+    def test_second_setup_rejects_unknown_option(self, fake_agents) -> None:
+        setup_openai_agents_tracing()
+        with pytest.raises(TypeError, match="capture_ouputs"):
+            setup_openai_agents_tracing(capture_ouputs=False)
+
+    def test_second_setup_still_applies_replace_processors(self, fake_agents) -> None:
+        first = setup_openai_agents_tracing()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            setup_openai_agents_tracing(replace_processors=True)
+        fake_agents.add_trace_processor.assert_called_once_with(first)
+        fake_agents.set_trace_processors.assert_called_once_with([first])
+
+    def test_setup_registers_again_after_processors_were_replaced(
+        self, fake_agents
+    ) -> None:
+        first = setup_openai_agents_tracing()
+        fake_agents.set_trace_processors([])  # e.g. another library took over
+        second = setup_openai_agents_tracing()
+        assert second is not first
+        assert fake_agents.add_trace_processor.call_count == 2
+
+    def test_teardown_stops_and_unregisters_only_its_processor(
+        self, fake_agents
+    ) -> None:
+        other = MagicMock()
+        fake_agents.add_trace_processor(other)
+        first = setup_openai_agents_tracing(capture_outputs=False)
+
+        teardown_openai_agents_tracing()
+
+        assert first._get_client() is None  # stopped: records nothing
+        provider = sys.modules["agents.tracing"].get_trace_provider()
+        assert provider._multi_processor._processors == (other,)
+        # Setup after teardown starts fresh, so the earlier narrowing is gone.
+        second = setup_openai_agents_tracing()
+        assert second is not first
+        assert second.capture_outputs
+
+    def test_teardown_stops_processor_when_it_cannot_unregister(
+        self, fake_agents, monkeypatch
+    ) -> None:
+        first = setup_openai_agents_tracing()
+        # Private provider layout changed: the list cannot be read.
+        monkeypatch.setattr(
+            sys.modules["agents.tracing"], "get_trace_provider", lambda: object()
+        )
+
+        teardown_openai_agents_tracing()
+
+        assert first._get_client() is None
+        assert processor_module._registered_processor is None
+
     def test_setup_rejects_api_key(self) -> None:
         if processor_module.OPENAI_AGENTS_AVAILABLE:
             with pytest.raises(TypeError):

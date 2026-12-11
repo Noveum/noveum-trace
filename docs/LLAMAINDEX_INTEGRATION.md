@@ -53,6 +53,42 @@ noveum_trace.shutdown()  # release SDK resources at application termination
 LlamaIndex activity is traced. Each top-level operation (e.g. a query) opens a new
 Noveum trace; nested operations become child spans under it.
 
+### Or turn it on from `init()`
+
+Instead of step 2, you can let `init()` call `setup_llamaindex_tracing()` for you.
+Any other keys are passed to it as options:
+
+```python
+noveum_trace.init(
+    project="my-project",
+    api_key="...",
+    integrations_config={
+        "llamaindex": {"enabled": True, "capture_embedding_chunks": True}
+    },
+)
+```
+
+The same switch works from a `noveum-trace.yaml` file; `capture_*` values
+written as strings there (`"false"`, `"no"`, `"0"`) are read as booleans. If
+LlamaIndex is not installed, setup fails or an option is not a valid boolean,
+`init()` warns and carries on without it. A switch name it does not know (such
+as `llama_index`) is ignored with a warning listing the valid names.
+
+> **Prefer one or the other.** If both run, the second call adds no handlers
+> (also when the first one is on a parent dispatcher). It can only turn capture
+> **off**: any `capture_*` option it sets to `False` is applied to the existing
+> handlers, options it does not pass stay as they are, and asking to turn
+> capture on is refused with a warning. So a manual
+> `setup_llamaindex_tracing(capture_outputs=False)` still keeps outputs out of
+> traces when the switch is also on.
+>
+> **`shutdown()` removes the handlers** `setup_llamaindex_tracing()` added
+> (the switch's and your own calls'). After a later `init()`, only what that
+> `init()` and any setup call after it ask for is traced: with the switch off,
+> nothing is; with it on, capture starts from the defaults, so call
+> `setup_llamaindex_tracing(capture_outputs=False)` again after each `init()`
+> to keep an opt-out. Handlers you added to a dispatcher yourself are left alone.
+
 ## What gets traced
 
 | LlamaIndex activity | Noveum span type | Key attributes |

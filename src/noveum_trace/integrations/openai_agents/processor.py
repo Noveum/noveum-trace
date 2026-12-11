@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import warnings
 from typing import Any, Optional
 
 from noveum_trace.integrations._common import (
@@ -30,6 +31,7 @@ from noveum_trace.integrations._common import (
     estimate_cost_safe,
     extract_usage_tokens,
     finish_span,
+    narrow_capture,
     safe_serialize,
     set_span_attributes,
     stringify,
@@ -655,6 +657,29 @@ class NoveumTraceProcessor(TracingProcessor):
             logger.debug("flush failed: %s", exc)
 
 
+_registered_processor: Optional[NoveumTraceProcessor] = None
+_setup_lock = threading.Lock()
+_CAPTURE_FLAGS = (
+    "capture_inputs",
+    "capture_outputs",
+    "capture_llm_messages",
+    "capture_tool_schemas",
+    "capture_trace_metadata",
+    "capture_cost",
+)
+
+
+def _still_registered(processor: NoveumTraceProcessor) -> bool:
+    """False if something has since replaced the Agents SDK's processor list."""
+    try:
+        from agents.tracing import get_trace_provider
+
+        registered = get_trace_provider()._multi_processor._processors
+    except Exception:  # private layout changed: trust what we remembered
+        return True
+    return processor in registered
+
+
 def setup_openai_agents_tracing(
     *,
     replace_processors: bool = False,
@@ -663,10 +688,10 @@ def setup_openai_agents_tracing(
     """
     Create a :class:`NoveumTraceProcessor` and register it with the Agents SDK.
 
-    Requires ``noveum_trace.init(...)`` to have been called (or an explicit
-    ``client=`` kwarg). By default the processor is *added* alongside the SDK's
-    own exporter; pass ``replace_processors=True`` to replace all processors
-    (disabling OpenAI's default trace upload).
+    May be called before ``noveum_trace.init(...)``: the processor records
+    nothing until a client exists. By default the processor is *added*
+    alongside the SDK's own exporter; pass ``replace_processors=True`` to
+    replace all processors (disabling OpenAI's default trace upload).
 
     Args:
         replace_processors: Use ``set_trace_processors([...])`` instead of
@@ -674,13 +699,19 @@ def setup_openai_agents_tracing(
         **kwargs: Forwarded to :class:`NoveumTraceProcessor` (capture flags, etc.).
 
     Returns:
-        The registered :class:`NoveumTraceProcessor`.
+        The registered :class:`NoveumTraceProcessor`. If one this function
+        registered is still registered, it is reused: any ``capture_*`` option
+        this call sets to ``False`` is turned off on it, options not passed are
+        left as they are, and ``replace_processors`` is re-applied. A second
+        call never turns capture on; asking to warns.
+        ``noveum_trace.shutdown()`` stops and unregisters the processor.
 
     Raises:
         ImportError: If ``openai-agents`` is not installed.
         TypeError: If ``api_key`` / ``project`` are passed (configure those via
             ``noveum_trace.init(...)``).
     """
+    global _registered_processor
     if not OPENAI_AGENTS_AVAILABLE:
         raise ImportError(
             "openai-agents is not installed. Install with: "
@@ -694,12 +725,67 @@ def setup_openai_agents_tracing(
                 "global client; the processor always uses get_client()."
             )
 
-    processor = NoveumTraceProcessor(**kwargs)
-
     from agents import add_trace_processor, set_trace_processors
 
-    if replace_processors:
-        set_trace_processors([processor])
-    else:
-        add_trace_processor(processor)
-    return processor
+    with _setup_lock:
+        # A second setup (init() switch plus a manual call) would record every span twice.
+        existing = _registered_processor
+        if existing is not None and _still_registered(existing):
+            unknown = (
+                set(kwargs) - set(_CAPTURE_FLAGS) - {"client", "trace_name_prefix"}
+            )
+            if unknown:
+                raise TypeError(
+                    "setup_openai_agents_tracing() got unexpected options: "
+                    f"{sorted(unknown)}"
+                )
+            # Only options actually passed count; the rest are left as they are.
+            requested = {k: kwargs[k] for k in _CAPTURE_FLAGS if k in kwargs}
+            refused = narrow_capture(existing, requested)
+            if kwargs.get("client") not in (None, existing._injected_client):
+                refused.append("client")
+            prefix = kwargs.get("trace_name_prefix", existing._trace_name_prefix)
+            if prefix != existing._trace_name_prefix:
+                refused.append("trace_name_prefix")
+            if refused:
+                # warnings, not logger: SDK loggers are silenced below ERROR.
+                warnings.warn(
+                    "Noveum OpenAI Agents tracing is already set up. A second setup "
+                    f"can only turn capture off; not applied: {', '.join(refused)}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            if replace_processors:
+                set_trace_processors([existing])
+            return existing
+
+        processor = NoveumTraceProcessor(**kwargs)
+        if replace_processors:
+            set_trace_processors([processor])
+        else:
+            add_trace_processor(processor)
+        _registered_processor = processor
+        return processor
+
+
+def teardown_openai_agents_tracing() -> None:
+    """Stop and unregister the processor ``setup_openai_agents_tracing()`` added.
+
+    ``noveum_trace.shutdown()`` calls this, so a later ``init()`` starts clean.
+    """
+    global _registered_processor
+    with _setup_lock:
+        processor, _registered_processor = _registered_processor, None
+        if processor is None:
+            return
+        # Stopped first: it records nothing even if it cannot be unregistered below.
+        processor.shutdown()
+        try:
+            from agents import set_trace_processors
+            from agents.tracing import get_trace_provider
+
+            registered = get_trace_provider()._multi_processor._processors
+        except Exception:  # private layout changed: leave the stopped processor
+            return
+        if any(p is processor for p in registered):
+            set_trace_processors([p for p in registered if p is not processor])
