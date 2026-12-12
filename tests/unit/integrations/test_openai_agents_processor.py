@@ -399,8 +399,10 @@ class TestErrorsAndLifecycle:
 
 
 class TestSetupFactory:
+    SWITCH_ON = {"openai": {"enabled": True}}
+
     @pytest.fixture
-    def fake_agents(self, monkeypatch):
+    def fake_agents_sdk(self, monkeypatch):
         # Mirrors the Agents SDK: one provider holding a tuple of processors.
         multi = SimpleNamespace(_processors=())
         provider = SimpleNamespace(_multi_processor=multi)
@@ -421,8 +423,74 @@ class TestSetupFactory:
         monkeypatch.setitem(sys.modules, "agents.tracing", tracing)
         monkeypatch.setattr(processor_module, "OPENAI_AGENTS_AVAILABLE", True)
         monkeypatch.setattr(processor_module, "_registered_processor", None)
-        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
         return agents
+
+    @pytest.fixture
+    def fake_agents(self, fake_agents_sdk, monkeypatch):
+        monkeypatch.setattr(noveum_trace, "is_initialized", lambda: True)
+        return fake_agents_sdk
+
+    @pytest.fixture
+    def sdk(self, fake_agents_sdk, monkeypatch):
+        from noveum_trace.core import config as config_module
+
+        monkeypatch.setattr(noveum_trace, "_client", None)
+        monkeypatch.setattr(noveum_trace, "_init_registered_handlers", {})
+        monkeypatch.setattr(config_module, "_config", None)
+        yield noveum_trace
+        noveum_trace.shutdown()
+
+    @staticmethod
+    def _registered() -> tuple:
+        provider = sys.modules["agents.tracing"].get_trace_provider()
+        return provider._multi_processor._processors
+
+    @staticmethod
+    def _traces_started_by(processor, client) -> int:
+        client.start_trace = MagicMock(return_value=_make_noveum_trace())
+        processor.on_trace_start(_oai_trace())
+        return client.start_trace.call_count
+
+    def test_manual_setup_keeps_tracing_after_shutdown_and_init(self, sdk) -> None:
+        sdk.init(project="p", api_key="k")
+        processor = setup_openai_agents_tracing()
+        sdk.shutdown()
+
+        assert self._registered() == (processor,)
+        sdk.init(project="p", api_key="k")
+        assert self._traces_started_by(processor, sdk.get_client()) == 1
+
+    def test_switch_reuses_manual_processor_and_shutdown_leaves_it(self, sdk) -> None:
+        processor = setup_openai_agents_tracing(capture_outputs=False)
+        for _ in range(3):
+            sdk.init(project="p", api_key="k", integrations_config=self.SWITCH_ON)
+            assert self._registered() == (processor,)
+            sdk.shutdown()
+
+        assert self._registered() == (processor,)
+        sdk.init(project="p", api_key="k")
+        assert self._traces_started_by(processor, sdk.get_client()) == 1
+
+    def test_switch_processor_is_stopped_and_removed_on_every_shutdown(
+        self, sdk
+    ) -> None:
+        for _ in range(3):
+            sdk.init(project="p", api_key="k", integrations_config=self.SWITCH_ON)
+            (processor,) = self._registered()
+            sdk.shutdown()
+            assert self._registered() == ()
+            assert processor._get_client() is None
+
+    def test_teardown_with_a_processor_that_is_not_registered_does_nothing(
+        self, fake_agents
+    ) -> None:
+        registered = setup_openai_agents_tracing()
+
+        teardown_openai_agents_tracing(NoveumTraceProcessor())
+
+        assert self._registered() == (registered,)
+        assert processor_module._registered_processor is registered
+        assert not registered._is_shutdown
 
     def test_setup_before_init_finds_client_later(
         self, fake_agents, monkeypatch

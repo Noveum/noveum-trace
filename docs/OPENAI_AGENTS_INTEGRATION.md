@@ -98,13 +98,17 @@ is ignored with a warning listing the valid names.
 > A manual `add_trace_processor(NoveumTraceProcessor())` is **not** detected:
 > with the switch on, it records every span twice, so remove it.
 >
-> **`shutdown()` stops and unregisters the processor** that
-> `setup_openai_agents_tracing()` added (from the switch or your own call).
-> After a later `init()`, only what that `init()` and any setup call after it ask
-> for is traced: with the switch off, nothing is; with it on, capture starts from
-> the defaults, so repeat a manual opt-out after each `init()`. OpenAI's own
-> processors stay registered, but one that `replace_processors=True` removed is
-> not put back. A processor you registered yourself is left alone.
+> **`shutdown()` stops and unregisters the processor the switch added**, so
+> after a later `init()` with the switch off nothing is traced, and with it on
+> capture starts from the defaults. A processor you set up by calling
+> `setup_openai_agents_tracing()` yourself stays registered and keeps tracing,
+> with its `capture_*` settings, after `shutdown()` and the next `init()`. If it
+> was set up before the switch ran, the switch reuses it and `shutdown()` leaves
+> it. If the switch ran first, your call reuses its processor and `shutdown()`
+> removes it. To remove one you set up, call `teardown_openai_agents_tracing()`.
+> OpenAI's own processors stay registered, but one that
+> `replace_processors=True` removed is not put back. A processor you registered
+> yourself with `add_trace_processor()` is left alone.
 
 ## Processor options and privacy
 

@@ -156,12 +156,13 @@ class TestInitEndpoint:
 class TestInitIntegrationFlags:
     """``integrations_config`` switches call the matching integration setup."""
 
-    LLAMAINDEX = "noveum_trace.integrations.llamaindex"
+    LLAMAINDEX = "noveum_trace.integrations.llamaindex.handler"
     OPENAI_AGENTS = "noveum_trace.integrations.openai_agents.processor"
 
     def _reset_state(self):
         with noveum_trace._client_lock:
             noveum_trace._client = None
+            noveum_trace._init_registered_handlers.clear()
         config_module._config = None
 
     def setup_method(self):
@@ -173,6 +174,7 @@ class TestInitIntegrationFlags:
     def _fake_module(self, setup_name, setup, **attrs):
         module = types.ModuleType("fake_integration")
         setattr(module, setup_name, setup)
+        attrs.setdefault("_registered_handlers", list)
         for key, value in attrs.items():
             setattr(module, key, value)
         return module
@@ -317,12 +319,13 @@ class TestInitIntegrationFlags:
 
         assert noveum_trace.is_initialized()
 
-    def test_shutdown_tears_down_imported_integrations(self):
+    def test_shutdown_tears_down_only_what_the_switches_set_up(self):
+        handler = object()
         llama_down, agents_down = MagicMock(), MagicMock()
         fakes = {
             self.LLAMAINDEX: self._fake_module(
                 "setup_llamaindex_tracing",
-                MagicMock(),
+                MagicMock(return_value=handler),
                 teardown_llamaindex_tracing=llama_down,
             ),
             self.OPENAI_AGENTS: self._fake_agents(
@@ -332,22 +335,39 @@ class TestInitIntegrationFlags:
         with patch.dict(sys.modules, fakes):
             self._init({"llamaindex": {"enabled": True}})
             noveum_trace.shutdown()
+            noveum_trace.shutdown()
 
-        llama_down.assert_called_once_with()
-        agents_down.assert_called_once_with()
+        llama_down.assert_called_once_with(handler)
+        agents_down.assert_not_called()
         assert not noveum_trace.is_initialized()
+
+    def test_shutdown_leaves_a_handler_the_user_set_up_before_init(self):
+        # The switch's setup returned the user's existing handler instead of a new one.
+        handler = object()
+        down = MagicMock()
+        fake = self._fake_module(
+            "setup_llamaindex_tracing",
+            MagicMock(return_value=handler),
+            teardown_llamaindex_tracing=down,
+            _registered_handlers=lambda: [handler],
+        )
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            self._init({"llamaindex": {"enabled": True}})
+            noveum_trace.shutdown()
+
+        down.assert_not_called()
 
     def test_teardown_runs_after_the_client_is_gone(self):
         # A setup racing shutdown must see "not initialized" and refuse.
         seen_initialized = []
         down = MagicMock(
-            side_effect=lambda: seen_initialized.append(noveum_trace.is_initialized())
+            side_effect=lambda _: seen_initialized.append(noveum_trace.is_initialized())
         )
         fake = self._fake_module(
             "setup_llamaindex_tracing", MagicMock(), teardown_llamaindex_tracing=down
         )
         with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
-            self._init({})
+            self._init({"llamaindex": {"enabled": True}})
             noveum_trace.shutdown()
 
         assert seen_initialized == [False]
@@ -358,7 +378,7 @@ class TestInitIntegrationFlags:
             "setup_llamaindex_tracing", MagicMock(), teardown_llamaindex_tracing=down
         )
         with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
-            self._init({})
+            self._init({"llamaindex": {"enabled": True}})
             with pytest.warns(UserWarning, match="integrations.llamaindex.*stuck"):
                 noveum_trace.shutdown()
 
