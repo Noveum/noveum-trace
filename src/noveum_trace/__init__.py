@@ -135,7 +135,7 @@ _client_lock = threading.Lock()
 # teardown function)
 _WIRED_INTEGRATIONS = {
     "llamaindex": (
-        "noveum_trace.integrations.llamaindex",
+        "noveum_trace.integrations.llamaindex.handler",
         "setup_llamaindex_tracing",
         "llamaindex",
         None,
@@ -149,6 +149,10 @@ _WIRED_INTEGRATIONS = {
         "teardown_openai_agents_tracing",
     ),
 }
+
+# Switch name -> the handler init() registered itself. shutdown() removes only
+# these, so a handler the user set up with setup_*_tracing() keeps working.
+_init_registered_handlers: dict[str, Any] = {}
 
 
 # Switches with nothing to set up -> what to do instead
@@ -208,19 +212,24 @@ def _setup_enabled_integrations() -> None:
             _warn_integration_skipped(name, str(exc))
             continue
         try:
-            getattr(module, setup_name)(**options)
+            registered_before = module._registered_handlers()
+            handler = getattr(module, setup_name)(**options)
         except Exception as exc:
             _warn_integration_skipped(name, f"{setup_name}() failed: {exc!r}")
+            continue
+        # Setup reuses a handler that is already registered; that one is not ours.
+        if not any(handler is h for h in registered_before):
+            _init_registered_handlers[name] = handler
 
 
-def _teardown_integrations() -> None:
-    # A module never imported registered nothing; don't import it just to check.
-    for name, (module_name, *_, teardown_name) in _WIRED_INTEGRATIONS.items():
+def _teardown_integrations(handlers: dict[str, Any]) -> None:
+    for name, handler in handlers.items():
+        module_name, *_, teardown_name = _WIRED_INTEGRATIONS[name]
         teardown = getattr(sys.modules.get(module_name), teardown_name, None)
         if teardown is None:
             continue
         try:
-            teardown()
+            teardown(handler)
         except Exception as exc:
             warnings.warn(
                 f"integrations.{name}: {teardown_name}() failed: {exc!r}",
@@ -271,7 +280,9 @@ def init(
                    {"llamaindex": {"enabled": True, "capture_embedding_chunks": True}}.
                    An integration that cannot be turned on (package missing,
                    setup error, or "langchain"/"anthropic") is skipped with a
-                   warning; init() still succeeds.
+                   warning; init() still succeeds. shutdown() removes what a
+                   switch registered. If you already called the setup function
+                   yourself, the switch reuses your handler and leaves it to you.
 
     Example:
         >>> import noveum_trace
@@ -434,10 +445,14 @@ def shutdown() -> None:
     Shutdown the Noveum Trace SDK.
 
     This function flushes any pending traces and cleanly shuts down
-    the tracing client. Integration handlers that setup_llamaindex_tracing()
-    or setup_openai_agents_tracing() registered are removed.
+    the tracing client. Integration handlers that an ``integrations_config``
+    switch made init() register are removed. Handlers you registered by calling
+    setup_llamaindex_tracing() or setup_openai_agents_tracing() yourself stay
+    registered and trace again after the next init(); call
+    teardown_llamaindex_tracing() or teardown_openai_agents_tracing() to remove
+    them.
     """
-    global _client
+    global _client, _init_registered_handlers
     with _client_lock:
         # Stop the guard poller thread and clear guard state if running
         from noveum_trace.guard import _state as _guard_state
@@ -462,9 +477,11 @@ def shutdown() -> None:
 
             _unregister_client()
 
+        init_handlers, _init_registered_handlers = _init_registered_handlers, {}
+
     # After the client is gone (a LlamaIndex setup racing this refuses), outside the
     # lock (a processor's final flush calls is_initialized(), which takes it).
-    _teardown_integrations()
+    _teardown_integrations(init_handlers)
 
 
 def flush() -> None:

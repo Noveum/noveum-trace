@@ -589,6 +589,12 @@ def _reachable_handlers(dispatcher: Any, kind: str) -> list[Any]:
     return handlers
 
 
+def _registered_handlers() -> list[NoveumLlamaIndexSpanHandler]:
+    """The span handlers ``setup_llamaindex_tracing()`` registered."""
+    with _setup_lock:
+        return [span_handler for _, span_handler, _ in _registered]
+
+
 def setup_llamaindex_tracing(
     client: Any = None,
     *,
@@ -637,7 +643,9 @@ def setup_llamaindex_tracing(
         that one is returned, and any ``capture_*`` option this call sets to
         ``False`` is turned off on it. Options not passed are left as they are.
         A second call never turns capture on; asking to warns.
-        ``noveum_trace.shutdown()`` removes the handlers this added.
+        ``noveum_trace.shutdown()`` removes the handlers only if the ``init()``
+        switch added them; handlers you set up yourself keep tracing after the
+        next ``init()``.
 
     Raises:
         RuntimeError: If ``noveum_trace.init()`` has not been called and no
@@ -720,18 +728,26 @@ def setup_llamaindex_tracing(
         return span_handler
 
 
-def teardown_llamaindex_tracing() -> None:
+def teardown_llamaindex_tracing(
+    span_handler: Optional[NoveumLlamaIndexSpanHandler] = None,
+) -> None:
     """Remove every handler ``setup_llamaindex_tracing()`` added.
 
-    ``noveum_trace.shutdown()`` calls this, so a later ``init()`` starts clean.
+    With ``span_handler``, only that one and its event handler.
+    ``noveum_trace.shutdown()`` passes the handler its ``init()`` switch added,
+    so handlers you set up yourself are left in place.
     """
     with _setup_lock:
-        for dispatcher, span_handler, event_handler in _registered:
+        kept = []
+        for dispatcher, registered_span, registered_event in _registered:
             # By identity: pydantic handlers with equal fields compare equal.
+            if span_handler is not None and registered_span is not span_handler:
+                kept.append((dispatcher, registered_span, registered_event))
+                continue
             dispatcher.span_handlers[:] = [
-                h for h in dispatcher.span_handlers if h is not span_handler
+                h for h in dispatcher.span_handlers if h is not registered_span
             ]
             dispatcher.event_handlers[:] = [
-                h for h in dispatcher.event_handlers if h is not event_handler
+                h for h in dispatcher.event_handlers if h is not registered_event
             ]
-        _registered.clear()
+        _registered[:] = kept

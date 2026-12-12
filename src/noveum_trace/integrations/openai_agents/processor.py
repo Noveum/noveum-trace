@@ -680,6 +680,12 @@ def _still_registered(processor: NoveumTraceProcessor) -> bool:
     return processor in registered
 
 
+def _registered_handlers() -> list[NoveumTraceProcessor]:
+    """The processor ``setup_openai_agents_tracing()`` registered, if any."""
+    with _setup_lock:
+        return [] if _registered_processor is None else [_registered_processor]
+
+
 def setup_openai_agents_tracing(
     *,
     replace_processors: bool = False,
@@ -704,7 +710,9 @@ def setup_openai_agents_tracing(
         this call sets to ``False`` is turned off on it, options not passed are
         left as they are, and ``replace_processors`` is re-applied. A second
         call never turns capture on; asking to warns.
-        ``noveum_trace.shutdown()`` stops and unregisters the processor.
+        ``noveum_trace.shutdown()`` stops and unregisters the processor only
+        if the ``init()`` switch registered it; one you set up yourself keeps
+        tracing after the next ``init()``.
 
     Raises:
         ImportError: If ``openai-agents`` is not installed.
@@ -768,13 +776,19 @@ def setup_openai_agents_tracing(
         return processor
 
 
-def teardown_openai_agents_tracing() -> None:
+def teardown_openai_agents_tracing(
+    processor: Optional[NoveumTraceProcessor] = None,
+) -> None:
     """Stop and unregister the processor ``setup_openai_agents_tracing()`` added.
 
-    ``noveum_trace.shutdown()`` calls this, so a later ``init()`` starts clean.
+    With ``processor``, only if that is the one registered.
+    ``noveum_trace.shutdown()`` passes the processor its ``init()`` switch
+    registered, so a processor you set up yourself is left running.
     """
     global _registered_processor
     with _setup_lock:
+        if processor is not None and processor is not _registered_processor:
+            return
         processor, _registered_processor = _registered_processor, None
         if processor is None:
             return

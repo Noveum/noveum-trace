@@ -82,12 +82,15 @@ as `llama_index`) is ignored with a warning listing the valid names.
 > `setup_llamaindex_tracing(capture_outputs=False)` still keeps outputs out of
 > traces when the switch is also on.
 >
-> **`shutdown()` removes the handlers** `setup_llamaindex_tracing()` added
-> (the switch's and your own calls'). After a later `init()`, only what that
-> `init()` and any setup call after it ask for is traced: with the switch off,
-> nothing is; with it on, capture starts from the defaults, so call
-> `setup_llamaindex_tracing(capture_outputs=False)` again after each `init()`
-> to keep an opt-out. Handlers you added to a dispatcher yourself are left alone.
+> **`shutdown()` removes the handlers the switch added**, so after a later
+> `init()` with the switch off nothing is traced, and with it on capture starts
+> from the defaults. Handlers you set up by calling `setup_llamaindex_tracing()`
+> yourself stay registered and keep tracing, with their `capture_*` settings,
+> after `shutdown()` and the next `init()`. If they were set up before the
+> switch ran, the switch reuses them and `shutdown()` leaves them. If the switch
+> ran first, your call reuses its handlers and `shutdown()` removes them. To
+> remove handlers you set up, call `teardown_llamaindex_tracing()`. Handlers you
+> added to a dispatcher yourself are left alone.
 
 ## What gets traced
 

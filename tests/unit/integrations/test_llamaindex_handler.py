@@ -507,6 +507,110 @@ class TestSetup:
             root.span_handlers[:] = before[0]
             root.event_handlers[:] = before[1]
 
+    @pytest.fixture
+    def root_dispatcher(self, monkeypatch):
+        from llama_index.core.instrumentation import get_dispatcher
+
+        import noveum_trace
+        from noveum_trace.core import config as config_module
+
+        root = get_dispatcher()
+        before = list(root.span_handlers), list(root.event_handlers)
+        monkeypatch.setattr(noveum_trace, "_client", None)
+        monkeypatch.setattr(noveum_trace, "_init_registered_handlers", {})
+        monkeypatch.setattr(config_module, "_config", None)
+        yield root
+        noveum_trace.shutdown()
+        root.span_handlers[:] = before[0]
+        root.event_handlers[:] = before[1]
+
+    @staticmethod
+    def _init(integrations=None) -> None:
+        import noveum_trace
+
+        noveum_trace.init(project="p", api_key="k", integrations_config=integrations)
+
+    @staticmethod
+    def _noveum_span_handlers(root) -> list:
+        return [
+            h for h in root.span_handlers if isinstance(h, NoveumLlamaIndexSpanHandler)
+        ]
+
+    @staticmethod
+    def _traces_started_by(root, client) -> int:
+        client.start_trace = MagicMock(return_value=MagicMock())
+
+        @root.span
+        def query() -> str:
+            return "answer"
+
+        query()
+        return client.start_trace.call_count
+
+    def test_manual_setup_keeps_tracing_after_shutdown_and_init(
+        self, root_dispatcher
+    ) -> None:
+        import noveum_trace
+
+        self._init()
+        handler = setup_llamaindex_tracing()
+        noveum_trace.shutdown()
+
+        assert self._noveum_span_handlers(root_dispatcher) == [handler]
+        self._init()
+        assert self._traces_started_by(root_dispatcher, noveum_trace.get_client()) == 1
+
+    def test_switch_reuses_manual_handler_and_shutdown_leaves_it(
+        self, root_dispatcher
+    ) -> None:
+        import noveum_trace
+
+        self._init()
+        handler = setup_llamaindex_tracing(capture_outputs=False)
+        noveum_trace.shutdown()
+        for _ in range(3):
+            self._init({"llamaindex": {"enabled": True}})
+            assert self._noveum_span_handlers(root_dispatcher) == [handler]
+            noveum_trace.shutdown()
+
+        assert self._noveum_span_handlers(root_dispatcher) == [handler]
+        self._init()
+        assert self._traces_started_by(root_dispatcher, noveum_trace.get_client()) == 1
+
+    def test_switch_handlers_are_removed_on_every_shutdown(
+        self, root_dispatcher
+    ) -> None:
+        import noveum_trace
+
+        for _ in range(3):
+            self._init({"llamaindex": {"enabled": True}})
+            assert len(self._noveum_span_handlers(root_dispatcher)) == 1
+            noveum_trace.shutdown()
+            assert self._noveum_span_handlers(root_dispatcher) == []
+            assert not any(
+                isinstance(h, NoveumLlamaIndexEventHandler)
+                for h in root_dispatcher.event_handlers
+            )
+
+    def test_teardown_of_one_handler_leaves_the_others(self) -> None:
+        first_dispatcher = self._recording_dispatcher()
+        second_dispatcher = self._recording_dispatcher()
+        first = setup_llamaindex_tracing(
+            client=_make_client(), dispatcher=first_dispatcher
+        )
+        second = setup_llamaindex_tracing(
+            client=_make_client(), dispatcher=second_dispatcher
+        )
+
+        teardown_llamaindex_tracing(first)
+
+        assert first_dispatcher.span_handlers == []
+        assert first_dispatcher.event_handlers == []
+        assert second_dispatcher.span_handlers == [second]
+        assert len(second_dispatcher.event_handlers) == 1
+        teardown_llamaindex_tracing(first)
+        assert second_dispatcher.span_handlers == [second]
+
     def test_setup_requires_initialization(self, monkeypatch) -> None:
         import noveum_trace
 
