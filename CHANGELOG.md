@@ -5,14 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.6.x] — Current (2026)
+## [1.7.x] — Current (2026)
 
-### Unreleased
+### 1.7.0
 
+- **Audio uploads carry their real file type.** `send_audio` used to name every recording `<uuid>.wav` and send it as `audio/wav`, so Ogg Opus voice recordings were stored as WAV. The file name and content type now follow the audio's `format` (or `content_type`) metadata, for example `<uuid>.ogg` with `audio/ogg`, and `opus` maps to Ogg. Audio without either still uploads as WAV.
+- **LiveKit spans record reasoning tokens and TTS characters.** LLM spans and the session's LLM metrics carry `llm.reasoning_tokens`, derived from `total_tokens` minus prompt and completion tokens when the usage reports a total (Gemini counts its thinking only there; for OpenAI-style usage it is 0). Every TTS span with `tts.input_text` also carries `tts.characters`, the length of that text.
 - **`integrations_config` switches now do something.** They used to be stored and never read, so `enabled: True` turned nothing on. Now `noveum_trace.init()` acts on them: `{"llamaindex": {"enabled": True}}` calls `setup_llamaindex_tracing()`, and `{"openai": {"enabled": True}}` calls `setup_openai_agents_tracing()` (OpenAI Agents SDK only, not plain `openai` client calls). Other keys under a switch are passed to that function as options. If an integration cannot be turned on (package not installed, setup error, or a switch that is not a mapping such as `{"llamaindex": True}`), `init()` warns and skips it; the SDK still starts.
 - **Enabling `langchain` or `anthropic` now warns.** Neither has a setup to call: for LangChain, pass `NoveumTraceCallbackHandler` to your calls; there is no Anthropic integration yet. `init()` still succeeds.
 - **`setup_llamaindex_tracing()` and `setup_openai_agents_tracing()` no longer register twice.** Calling one again (for example, the `init()` switch plus your own call) reuses what is already registered instead of recording every span twice. A second call can only reduce capture: `capture_*` options it sets to `False` are applied to the existing handler, options it does not pass are left alone, and asking to turn capture on is refused with a warning. So turning on a switch never widens what an existing manual call opted out of. If something has since removed the Noveum processor from the Agents SDK, the call registers a new one.
 - **`shutdown()` now removes what an `integrations_config` switch registered**, so a later `init()` with the switch off traces nothing. A handler you set up yourself with `setup_llamaindex_tracing()` or `setup_openai_agents_tracing()` is left registered, as before: after `shutdown()` and `init()` again it keeps tracing to the new client, with its `capture_*` settings. If you set one up before `init()` and the switch is also on, the switch reuses yours and `shutdown()` leaves it. If the switch set it up first, a later manual call reuses the switch's handler, and `shutdown()` removes it. To remove one you set up, call `teardown_llamaindex_tracing()` or `teardown_openai_agents_tracing()`.
+
+## [1.6.x] — 2026
 
 ### 1.6.0
 
