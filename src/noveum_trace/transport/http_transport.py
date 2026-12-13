@@ -98,6 +98,50 @@ def _decode_bytes(data: Any) -> Any:
     return data
 
 
+AUDIO_FORMAT_CONTENT_TYPES = {
+    "wav": "audio/wav",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+    "mp3": "audio/mpeg",
+    "flac": "audio/flac",
+    "webm": "audio/webm",
+    "m4a": "audio/mp4",
+    "aac": "audio/aac",
+}
+
+AUDIO_CONTENT_TYPE_EXTENSIONS = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/flac": "flac",
+    "audio/webm": "webm",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+}
+
+
+def audio_file_type(metadata: Optional[dict[str, Any]]) -> tuple[str, str]:
+    """File extension and content type for an audio upload, from its metadata.
+
+    Callers describe the audio with ``format`` and/or ``content_type``. Audio
+    with neither is sent as WAV, as it always was.
+    """
+    metadata = metadata or {}
+    audio_format = str(metadata.get("format") or "").lower()
+    content_type = str(metadata.get("content_type") or "").lower()
+    if audio_format in AUDIO_FORMAT_CONTENT_TYPES:
+        extension = "ogg" if audio_format == "opus" else audio_format
+        return extension, content_type or AUDIO_FORMAT_CONTENT_TYPES[audio_format]
+    if content_type in AUDIO_CONTENT_TYPE_EXTENSIONS:
+        return AUDIO_CONTENT_TYPE_EXTENSIONS[content_type], content_type
+    return "wav", "audio/wav"
+
+
 class HttpTransport:
     """
     HTTP transport for sending traces to the Noveum platform.
@@ -1185,7 +1229,7 @@ class HttpTransport:
                 trace_name = trace.get("name", "unnamed")
                 span_count = len(trace.get("spans", []))
                 logger.debug(
-                    f"    [{i+1}] {trace_name} (ID: {trace_id}) - {span_count} spans"
+                    f"    [{i + 1}] {trace_name} (ID: {trace_id}) - {span_count} spans"
                 )
 
         try:
@@ -1342,8 +1386,13 @@ class HttpTransport:
 
         try:
             # Prepare multipart form data
+            extension, content_type = audio_file_type(audio_item.get("metadata"))
             files = {
-                "file": (f"{audio_uuid}.wav", audio_item["audio_data"], "audio/wav")
+                "file": (
+                    f"{audio_uuid}.{extension}",
+                    audio_item["audio_data"],
+                    content_type,
+                )
             }
 
             data = {
@@ -1388,8 +1437,7 @@ class HttpTransport:
                 # unexpected 2xx must not fall through as success (callers
                 # like send_audio_now treat a normal return as delivered).
                 raise TransportError(
-                    f"Audio upload returned unexpected status "
-                    f"{response.status_code}"
+                    f"Audio upload returned unexpected status {response.status_code}"
                 )
 
         except requests.exceptions.Timeout as e:
