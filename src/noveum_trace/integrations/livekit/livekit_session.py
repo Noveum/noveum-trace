@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 _MCP_FUNCTION_TOOL = object()
+_NOT_SET = object()
 
 
 def _tool_list(tools: Any) -> list[Any]:
@@ -611,8 +612,8 @@ class _LiveKitTracingManager:
         ``llm_node`` adds to a single ``chat()`` call are not visible here.
         """
         agent = self._current_agent()
-        mcp_servers = getattr(agent, "mcp_servers", None)
-        if not isinstance(mcp_servers, list):
+        mcp_servers = getattr(agent, "mcp_servers", _NOT_SET)
+        if mcp_servers is not None and not isinstance(mcp_servers, list):
             mcp_servers = getattr(self.session, "mcp_servers", None)
         tools = [
             *_tool_list(getattr(self.session, "tools", None)),

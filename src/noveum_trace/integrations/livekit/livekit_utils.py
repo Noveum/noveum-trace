@@ -12,6 +12,7 @@ import functools
 import inspect
 import json
 import logging
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
@@ -1570,17 +1571,31 @@ def _flatten_tools(tools: Any) -> Iterator[Any]:
             yield tool
 
 
-@functools.lru_cache(maxsize=1)
-def _gemini_plugin_mixes_tools() -> bool:
-    try:
-        from livekit.plugins.google.utils import create_tools_config
-    except ImportError:
-        return False
+@functools.lru_cache(maxsize=4)
+def _accepts_mixed_tools(create_tools_config: Any) -> bool:
     try:
         parameters = inspect.signature(create_tools_config).parameters
     except (TypeError, ValueError):
         return False
     return "allow_mixed_tools" in parameters
+
+
+def _gemini_plugin_mixes_tools(model: Any) -> bool:
+    """Whether the loaded Gemini plugin sends built-in and function tools together to this model."""
+    plugin_utils = sys.modules.get("livekit.plugins.google.utils")
+    plugin_llm = sys.modules.get("livekit.plugins.google.llm")
+    create_tools_config = getattr(plugin_utils, "create_tools_config", None)
+    is_mixing_model = getattr(plugin_llm, "_is_gemini_3_or_newer", None) or getattr(
+        plugin_llm, "_is_gemini_3_model", None
+    )
+    if not callable(create_tools_config) or not callable(is_mixing_model):
+        return False
+    if not _accepts_mixed_tools(create_tools_config):
+        return False
+    try:
+        return bool(is_mixing_model(str(model)))
+    except Exception:
+        return False
 
 
 def gemini_builtin_tools_sent(
@@ -1591,24 +1606,26 @@ def gemini_builtin_tools_sent(
 
     livekit-plugins-google sends its built-in tools (``GoogleSearch``,
     ``URLContext`` and similar) and ignores other providers' tools. Next to a
-    function tool it drops them, except from 1.6.6 on for Gemini 3 models on
-    the Gemini API (not Vertex AI).
+    function tool it drops them, except from 1.6.6 on for Gemini 3 (and, in
+    some versions, newer) models on the Gemini API, not Vertex AI. Only
+    reads a plugin the app has already imported: importing it registers a
+    LiveKit plugin, which raises off the main thread.
     """
+    gemini_tool = getattr(
+        sys.modules.get("livekit.plugins.google.tools"), "GeminiTool", None
+    )
+    if not isinstance(gemini_tool, type):
+        return False
     try:
         from livekit.agents.llm import ProviderTool
-        from livekit.plugins.google.tools import GeminiTool
     except ImportError:
         return False
     builtin = function = False
     for tool in _flatten_tools(tools):
-        if isinstance(tool, GeminiTool):
+        if isinstance(tool, gemini_tool):
             builtin = True
         elif not isinstance(tool, ProviderTool):
             function = True
     if not builtin or not function:
         return builtin
-    return (
-        _gemini_plugin_mixes_tools()
-        and "gemini-3" in str(model).lower()
-        and str(provider) != "Vertex AI"
-    )
+    return str(provider) != "Vertex AI" and _gemini_plugin_mixes_tools(model)

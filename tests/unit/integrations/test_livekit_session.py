@@ -2088,6 +2088,20 @@ class TestBuildLLMMetrics:
                 10000,
                 id="agent's MCP server adds function tools",
             ),
+            pytest.param(
+                lambda t: [],
+                lambda t: [t.url_context()],
+                "not given",
+                10000,
+                id="agent inherits the session's MCP server",
+            ),
+            pytest.param(
+                lambda t: [],
+                lambda t: [t.url_context()],
+                None,
+                None,
+                id="agent opts out of the session's MCP server",
+            ),
         ],
     )
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
@@ -2102,9 +2116,11 @@ class TestBuildLLMMetrics:
     ) -> None:
         """Built-in tool results are in Gemini's total too, when the tool is sent."""
         mock_session.tools = session_tools(gemini_tools)
-        mock_session.mcp_servers = None
+        inherits_or_opts_out = mcp_servers in ("not given", None)
+        mock_session.mcp_servers = [Mock()] if inherits_or_opts_out else None
         mock_session.current_agent = Mock(
-            tools=agent_tools(gemini_tools), mcp_servers=mcp_servers
+            tools=agent_tools(gemini_tools),
+            mcp_servers=object() if mcp_servers == "not given" else mcp_servers,
         )
         manager = _LiveKitTracingManager(session=mock_session)
         metrics = self._metrics(

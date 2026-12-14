@@ -834,60 +834,60 @@ class TestGeminiBuiltinToolsSent:
         assert gemini_builtin_tools_sent(tools(gemini_tools)) is sent
 
     @pytest.mark.parametrize(
-        "mixes, model, provider, sent",
+        "plugin, model, provider, sent",
         [
-            pytest.param(True, "gemini-3-flash", "Gemini", True, id="Gemini 3 API"),
+            pytest.param("1.8.9", "gemini-3-flash", "Gemini", True, id="Gemini 3"),
+            pytest.param("1.8.9", "gemini-4-argon", "Gemini", True, id="Gemini 4"),
+            pytest.param("1.8.9", "gemini-3-flash", "Vertex AI", False, id="Vertex AI"),
+            pytest.param("1.8.9", "gemini-2.5-flash", "Gemini", False, id="2.5"),
             pytest.param(
-                True, "gemini-3-flash", "Vertex AI", False, id="Gemini 3 on Vertex"
+                "1.6.6", "gemini-4-argon", "Gemini", False, id="1.6.6 Gemini 4"
             ),
-            pytest.param(True, "gemini-2.5-flash", "Gemini", False, id="Gemini 2.5"),
-            pytest.param(
-                False, "gemini-3-flash", "Gemini", False, id="plugin before 1.6.6"
-            ),
+            pytest.param("1.6.6", "gemini-3-flash", "Gemini", True, id="1.6.6"),
+            pytest.param("1.5.2", "gemini-3-flash", "Gemini", False, id="before 1.6.6"),
         ],
     )
-    def test_newer_plugin_sends_both_kinds_to_gemini_3(
-        self, gemini_tools, monkeypatch, mixes, model, provider, sent
-    ):
-        monkeypatch.setattr(
-            "noveum_trace.integrations.livekit.livekit_utils._gemini_plugin_mixes_tools",
-            lambda: mixes,
-        )
-        tools = [gemini_tools.end_call, gemini_tools.url_context()]
-
-        assert gemini_builtin_tools_sent(tools, model=model, provider=provider) is sent
-
-    @pytest.mark.parametrize(
-        "signature, mixes",
-        [
-            pytest.param(
-                "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
-                True,
-                id="1.6.6 and later",
-            ),
-            pytest.param(
-                "def create_tools_config(tool_ctx, *, _only_single_type=False): ...",
-                False,
-                id="before 1.6.6",
-            ),
-        ],
-    )
-    def test_reads_mixed_tool_support_from_the_plugin(
-        self, monkeypatch, signature, mixes
+    def test_newer_plugins_send_both_kinds_to_newer_models(
+        self, gemini_tools, monkeypatch, plugin, model, provider, sent
     ):
         import sys
         import types
 
-        from noveum_trace.integrations.livekit import livekit_utils
+        plugin_utils = types.ModuleType("livekit.plugins.google.utils")
+        plugin_llm = types.ModuleType("livekit.plugins.google.llm")
+        exec(
+            {
+                "1.5.2": "def create_tools_config(tool_ctx, *, _only_single_type=False): ...",
+                "1.6.6": "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
+                "1.8.9": "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
+            }[plugin],
+            plugin_utils.__dict__,
+        )
+        exec(
+            "def _is_gemini_3_model(model):\n    return 'gemini-3' in model\n",
+            plugin_llm.__dict__,
+        )
+        if plugin == "1.8.9":
+            exec(
+                "def _is_gemini_3_or_newer(model):\n"
+                "    return 'gemini-3' in model or 'gemini-4' in model\n",
+                plugin_llm.__dict__,
+            )
+        monkeypatch.setitem(sys.modules, "livekit.plugins.google.utils", plugin_utils)
+        monkeypatch.setitem(sys.modules, "livekit.plugins.google.llm", plugin_llm)
+        tools = [gemini_tools.end_call, gemini_tools.url_context()]
 
-        module = types.ModuleType("livekit.plugins.google.utils")
-        exec(signature, module.__dict__)
-        monkeypatch.setitem(sys.modules, "livekit.plugins.google.utils", module)
-        livekit_utils._gemini_plugin_mixes_tools.cache_clear()
-        try:
-            assert livekit_utils._gemini_plugin_mixes_tools() is mixes
-        finally:
-            livekit_utils._gemini_plugin_mixes_tools.cache_clear()
+        assert gemini_builtin_tools_sent(tools, model=model, provider=provider) is sent
+
+    def test_never_imports_the_google_plugin(self, monkeypatch):
+        """Importing it registers a LiveKit plugin, which raises off the main thread."""
+        import sys
+
+        for name in [m for m in sys.modules if m.startswith("livekit.plugins.google")]:
+            monkeypatch.delitem(sys.modules, name)
+
+        assert gemini_builtin_tools_sent([object()]) is False
+        assert not [m for m in sys.modules if m.startswith("livekit.plugins.google")]
 
     def test_false_without_the_google_plugin(self, gemini_tools, monkeypatch):
         import sys
