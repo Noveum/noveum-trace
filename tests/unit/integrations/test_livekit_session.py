@@ -1921,6 +1921,21 @@ class TestTraceCreationEdgeCases:
             mock_client.finish_trace.assert_called_once()
 
 
+def _url_context_tool():
+    """A Gemini-style built-in tool; ProviderTool's constructor varies by livekit-agents version."""
+    provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
+
+    class UrlContext(provider_tool):
+        def __init__(self) -> None:
+            pass
+
+        @property
+        def id(self) -> str:
+            return "gemini_url_context"
+
+    return UrlContext()
+
+
 GEMINI = Mock(model_name="gemini-3.8-flash", model_provider="google")
 
 
@@ -2054,8 +2069,7 @@ class TestBuildLLMMetrics:
         self, mock_session: Mock, owner: str
     ) -> None:
         """Built-in tool results (URL context, search) are in Gemini's total too."""
-        provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
-        tools = [provider_tool(id="gemini_url_context")]
+        tools = [_url_context_tool()]
         mock_session.tools = tools if owner == "session" else []
         mock_session.current_agent = Mock(tools=tools if owner == "agent" else [])
         manager = _LiveKitTracingManager(session=mock_session)

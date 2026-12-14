@@ -546,6 +546,21 @@ class TestWrappedLLMStream:
         assert mock_client.start_span.called
 
 
+def _url_context_tool():
+    """A Gemini-style built-in tool; ProviderTool's constructor varies by livekit-agents version."""
+    provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
+
+    class UrlContext(provider_tool):
+        def __init__(self) -> None:
+            pass
+
+        @property
+        def id(self) -> str:
+            return "gemini_url_context"
+
+    return UrlContext()
+
+
 class TestTokenMetrics:
     """Test _add_token_metrics, including derived reasoning tokens."""
 
@@ -639,10 +654,10 @@ class TestTokenMetrics:
 
     def test_no_derived_reasoning_with_gemini_provider_tools(self, wrapped_stream):
         """Built-in tool results (URL context, search) are in Gemini's total too."""
-        provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
+        url_context = _url_context_tool()
         from livekit.agents.llm import CompletionUsage
 
-        wrapped_stream._tools = [provider_tool(id="gemini_url_context")]
+        wrapped_stream._tools = [url_context]
         wrapped_stream._usage = CompletionUsage(
             completion_tokens=300, prompt_tokens=500, total_tokens=10800
         )
