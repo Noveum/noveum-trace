@@ -8,10 +8,12 @@ and context extraction for LiveKit integration with noveum-trace.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -1524,9 +1526,10 @@ def llm_reasoning_tokens(
       (the Gemini plugin reports a missing total as 0). Other providers'
       totals can hold cache or tool tokens, so no reasoning is reported for
       them.
-    - Nothing is derived when the request carried ``provider_tools`` (Gemini's
-      built-in search, URL context and similar): Gemini counts their results
-      in the total too, and the usage cannot tell them apart from thoughts.
+    - Nothing is derived when the request carried ``provider_tools``, Gemini's
+      built-in search, URL context and similar (see
+      ``gemini_builtin_tools_sent``): Gemini counts their results in the total
+      too, and the usage cannot tell them apart from thoughts.
 
     Reasoning is ``None`` when there is nothing to report. A missing or
     malformed completion count bills as 0. Never raises on malformed counts.
@@ -1556,16 +1559,56 @@ def llm_reasoning_tokens(
     return derived, billable + derived
 
 
-def has_provider_tools(tools: Any) -> bool:
-    """True if any tool, or any tool inside a toolset, runs on the provider's side."""
+def _flatten_tools(tools: Any) -> Iterator[Any]:
+    if not isinstance(tools, (list, tuple)):
+        return
+    for tool in tools:
+        nested = getattr(tool, "tools", None)
+        if isinstance(nested, (list, tuple)):
+            yield from _flatten_tools(nested)
+        else:
+            yield tool
+
+
+@functools.lru_cache(maxsize=1)
+def _gemini_plugin_mixes_tools() -> bool:
     try:
-        from livekit.agents.llm import ProviderTool
+        from livekit.plugins.google.utils import create_tools_config
     except ImportError:
         return False
-    if not isinstance(tools, (list, tuple)):
+    try:
+        parameters = inspect.signature(create_tools_config).parameters
+    except (TypeError, ValueError):
         return False
-    return any(
-        isinstance(tool, ProviderTool)
-        or has_provider_tools(getattr(tool, "tools", None))
-        for tool in tools
+    return "allow_mixed_tools" in parameters
+
+
+def gemini_builtin_tools_sent(
+    tools: Any, *, model: Any = "", provider: Any = ""
+) -> bool:
+    """
+    Whether a Gemini request with these tools carries a built-in tool.
+
+    livekit-plugins-google sends its built-in tools (``GoogleSearch``,
+    ``URLContext`` and similar) and ignores other providers' tools. Next to a
+    function tool it drops them, except from 1.6.6 on for Gemini 3 models on
+    the Gemini API (not Vertex AI).
+    """
+    try:
+        from livekit.agents.llm import ProviderTool
+        from livekit.plugins.google.tools import GeminiTool
+    except ImportError:
+        return False
+    builtin = function = False
+    for tool in _flatten_tools(tools):
+        if isinstance(tool, GeminiTool):
+            builtin = True
+        elif not isinstance(tool, ProviderTool):
+            function = True
+    if not builtin or not function:
+        return builtin
+    return (
+        _gemini_plugin_mixes_tools()
+        and "gemini-3" in str(model).lower()
+        and str(provider) != "Vertex AI"
     )

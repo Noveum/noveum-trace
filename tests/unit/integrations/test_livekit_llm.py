@@ -10,7 +10,10 @@ from noveum_trace.integrations.livekit.livekit_llm import (
     LiveKitLLMWrapper,
     _WrappedLLMStream,
 )
-from noveum_trace.integrations.livekit.livekit_utils import llm_reasoning_tokens
+from noveum_trace.integrations.livekit.livekit_utils import (
+    gemini_builtin_tools_sent,
+    llm_reasoning_tokens,
+)
 from noveum_trace.utils.llm_utils import estimate_cost
 
 
@@ -546,21 +549,6 @@ class TestWrappedLLMStream:
         assert mock_client.start_span.called
 
 
-def _url_context_tool():
-    """A Gemini-style built-in tool; ProviderTool's constructor varies by livekit-agents version."""
-    provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
-
-    class UrlContext(provider_tool):
-        def __init__(self) -> None:
-            pass
-
-        @property
-        def id(self) -> str:
-            return "gemini_url_context"
-
-    return UrlContext()
-
-
 class TestTokenMetrics:
     """Test _add_token_metrics, including derived reasoning tokens."""
 
@@ -652,12 +640,27 @@ class TestTokenMetrics:
 
         assert "llm.reasoning_tokens" not in attributes
 
-    def test_no_derived_reasoning_with_gemini_provider_tools(self, wrapped_stream):
-        """Built-in tool results (URL context, search) are in Gemini's total too."""
-        url_context = _url_context_tool()
+    @pytest.mark.parametrize(
+        "tools, reasoning, output_tokens",
+        [
+            pytest.param(
+                lambda t: [t.url_context()], None, 300, id="built-in tool sent"
+            ),
+            pytest.param(
+                lambda t: [t.end_call, t.url_context()],
+                10000,
+                10300,
+                id="plugin drops built-in tool beside a function tool",
+            ),
+        ],
+    )
+    def test_reasoning_follows_the_tools_gemini_receives(
+        self, wrapped_stream, gemini_tools, tools, reasoning, output_tokens
+    ):
+        """Built-in tool results are in Gemini's total too, when the tool is sent."""
         from livekit.agents.llm import CompletionUsage
 
-        wrapped_stream._tools = [url_context]
+        wrapped_stream._tools = tools(gemini_tools)
         wrapped_stream._usage = CompletionUsage(
             completion_tokens=300, prompt_tokens=500, total_tokens=10800
         )
@@ -665,11 +668,11 @@ class TestTokenMetrics:
         wrapped_stream._add_token_metrics(attributes)
         wrapped_stream._add_cost_metrics(attributes)
 
-        assert "llm.reasoning_tokens" not in attributes
-        completion_only = estimate_cost(
-            "gemini-2.0-flash", input_tokens=500, output_tokens=300
+        assert attributes.get("llm.reasoning_tokens") == reasoning
+        expected = estimate_cost(
+            "gemini-2.0-flash", input_tokens=500, output_tokens=output_tokens
         )
-        assert attributes["llm.cost.output"] == completion_only["output_cost"]
+        assert attributes["llm.cost.output"] == expected["output_cost"]
 
     def test_no_reasoning_tokens_when_total_absent(self, wrapped_stream):
         """No reasoning attribute is written when total_tokens is missing."""
@@ -795,3 +798,100 @@ class TestTokenMetrics:
         wrapped_stream._add_token_metrics(attributes)
 
         assert attributes == {}
+
+
+class TestGeminiBuiltinToolsSent:
+    """livekit-plugins-google sends built-in tools only without function tools."""
+
+    @pytest.mark.parametrize(
+        "tools, sent",
+        [
+            pytest.param(lambda t: [t.url_context()], True, id="built-in only"),
+            pytest.param(
+                lambda t: [t.toolset(t.url_context())], True, id="inside a toolset"
+            ),
+            pytest.param(
+                lambda t: [t.other_provider_tool(), t.url_context()],
+                True,
+                id="other provider's tool is ignored",
+            ),
+            pytest.param(
+                lambda t: [t.end_call, t.url_context()], False, id="function tool"
+            ),
+            pytest.param(
+                lambda t: [t.toolset(t.end_call), t.url_context()],
+                False,
+                id="function tool inside a toolset",
+            ),
+            pytest.param(
+                lambda t: [t.other_provider_tool()], False, id="no Gemini tool"
+            ),
+            pytest.param(lambda t: [], False, id="no tools"),
+            pytest.param(lambda t: None, False, id="not a list"),
+        ],
+    )
+    def test_matches_the_plugin(self, gemini_tools, tools, sent):
+        assert gemini_builtin_tools_sent(tools(gemini_tools)) is sent
+
+    @pytest.mark.parametrize(
+        "mixes, model, provider, sent",
+        [
+            pytest.param(True, "gemini-3-flash", "Gemini", True, id="Gemini 3 API"),
+            pytest.param(
+                True, "gemini-3-flash", "Vertex AI", False, id="Gemini 3 on Vertex"
+            ),
+            pytest.param(True, "gemini-2.5-flash", "Gemini", False, id="Gemini 2.5"),
+            pytest.param(
+                False, "gemini-3-flash", "Gemini", False, id="plugin before 1.6.6"
+            ),
+        ],
+    )
+    def test_newer_plugin_sends_both_kinds_to_gemini_3(
+        self, gemini_tools, monkeypatch, mixes, model, provider, sent
+    ):
+        monkeypatch.setattr(
+            "noveum_trace.integrations.livekit.livekit_utils._gemini_plugin_mixes_tools",
+            lambda: mixes,
+        )
+        tools = [gemini_tools.end_call, gemini_tools.url_context()]
+
+        assert gemini_builtin_tools_sent(tools, model=model, provider=provider) is sent
+
+    @pytest.mark.parametrize(
+        "signature, mixes",
+        [
+            pytest.param(
+                "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
+                True,
+                id="1.6.6 and later",
+            ),
+            pytest.param(
+                "def create_tools_config(tool_ctx, *, _only_single_type=False): ...",
+                False,
+                id="before 1.6.6",
+            ),
+        ],
+    )
+    def test_reads_mixed_tool_support_from_the_plugin(
+        self, monkeypatch, signature, mixes
+    ):
+        import sys
+        import types
+
+        from noveum_trace.integrations.livekit import livekit_utils
+
+        module = types.ModuleType("livekit.plugins.google.utils")
+        exec(signature, module.__dict__)
+        monkeypatch.setitem(sys.modules, "livekit.plugins.google.utils", module)
+        livekit_utils._gemini_plugin_mixes_tools.cache_clear()
+        try:
+            assert livekit_utils._gemini_plugin_mixes_tools() is mixes
+        finally:
+            livekit_utils._gemini_plugin_mixes_tools.cache_clear()
+
+    def test_false_without_the_google_plugin(self, gemini_tools, monkeypatch):
+        import sys
+
+        monkeypatch.setitem(sys.modules, "livekit.plugins.google.tools", None)
+
+        assert gemini_builtin_tools_sent([gemini_tools.url_context()]) is False

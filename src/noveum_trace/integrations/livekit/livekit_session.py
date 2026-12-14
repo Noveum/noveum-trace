@@ -26,9 +26,9 @@ from noveum_trace.integrations.livekit.livekit_utils import (
     create_event_span,
     extract_available_tools,
     finalize_recorder_io,
+    gemini_builtin_tools_sent,
     get_conversation_history_from_session,
     get_session_system_prompt,
-    has_provider_tools,
     llm_reasoning_tokens,
     resolve_recorder_audio_path,
     serialize_function_calls,
@@ -39,6 +39,13 @@ from noveum_trace.integrations.livekit.livekit_utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_MCP_FUNCTION_TOOL = object()
+
+
+def _tool_list(tools: Any) -> list[Any]:
+    return list(tools) if isinstance(tools, (list, tuple)) else []
 
 
 try:
@@ -596,11 +603,24 @@ class _LiveKitTracingManager:
         except Exception:  # raises until the session has started an agent
             return None
 
-    def _running_provider_tools(self) -> bool:
-        """Whether the LLM requests carry provider tools, the session's or the agent's."""
-        return has_provider_tools(
-            getattr(self.session, "tools", None)
-        ) or has_provider_tools(getattr(self._current_agent(), "tools", None))
+    def _running_provider_tools(self, *, model: str, provider: str) -> bool:
+        """Whether the session's Gemini requests carry a built-in tool.
+
+        LiveKit sends the session's and the current agent's tools together,
+        plus the function tools of their MCP servers. Tools a custom
+        ``llm_node`` adds to a single ``chat()`` call are not visible here.
+        """
+        agent = self._current_agent()
+        mcp_servers = getattr(agent, "mcp_servers", None)
+        if not isinstance(mcp_servers, list):
+            mcp_servers = getattr(self.session, "mcp_servers", None)
+        tools = [
+            *_tool_list(getattr(self.session, "tools", None)),
+            *_tool_list(getattr(agent, "tools", None)),
+        ]
+        if isinstance(mcp_servers, list) and mcp_servers:
+            tools.append(_MCP_FUNCTION_TOOL)
+        return gemini_builtin_tools_sent(tools, model=model, provider=provider)
 
     def _session_llm_identity(self) -> tuple[Optional[str], Optional[str]]:
         """Model and provider of the LLM the session is running.
@@ -610,7 +630,8 @@ class _LiveKitTracingManager:
         the current agent's own LLM when it has one, else the session's.
         """
         llm = getattr(self._current_agent(), "llm", None)
-        if not isinstance(getattr(llm, "model", None), str):
+        agent_model = getattr(llm, "model", None)
+        if not isinstance(agent_model, str) or agent_model in ("", "unknown"):
             llm = getattr(self.session, "llm", None)
         model = getattr(llm, "model", None)
         provider = getattr(llm, "provider", None)
@@ -651,7 +672,10 @@ class _LiveKitTracingManager:
             native_reasoning=getattr(metrics, "reasoning_tokens", None),
             provider=llm_metrics.get("llm.provider", ""),
             model=llm_metrics.get("llm.model", ""),
-            provider_tools=self._running_provider_tools(),
+            provider_tools=self._running_provider_tools(
+                model=llm_metrics.get("llm.model", ""),
+                provider=llm_metrics.get("llm.provider", ""),
+            ),
         )
         if reasoning is not None:
             llm_metrics["llm.reasoning_tokens"] = reasoning
