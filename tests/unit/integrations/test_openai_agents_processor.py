@@ -405,7 +405,12 @@ class TestSetupFactory:
     def fake_agents_sdk(self, monkeypatch):
         # Mirrors the Agents SDK: one provider holding a tuple of processors.
         multi = SimpleNamespace(_processors=())
-        provider = SimpleNamespace(_multi_processor=multi)
+
+        def shutdown_all():
+            for p in multi._processors:
+                p.shutdown()
+
+        provider = SimpleNamespace(_multi_processor=multi, shutdown=shutdown_all)
 
         def add(p):
             multi._processors += (p,)
@@ -565,6 +570,29 @@ class TestSetupFactory:
         second = setup_openai_agents_tracing()
         assert second is not first
         assert fake_agents.add_trace_processor.call_count == 2
+
+    @pytest.mark.parametrize(
+        "stop",
+        [
+            lambda processor: processor.shutdown(),
+            lambda processor: sys.modules["agents.tracing"]
+            .get_trace_provider()
+            .shutdown(),
+        ],
+        ids=["processor_shutdown", "provider_shutdown"],
+    )
+    def test_setup_registers_again_after_the_processor_was_shut_down(
+        self, sdk, stop
+    ) -> None:
+        sdk.init(project="p", api_key="k")
+        first = setup_openai_agents_tracing()
+        stop(first)
+
+        second = setup_openai_agents_tracing()
+
+        assert second is not first
+        assert second in self._registered()
+        assert self._traces_started_by(second, sdk.get_client()) == 1
 
     def test_teardown_stops_and_unregisters_only_its_processor(
         self, fake_agents

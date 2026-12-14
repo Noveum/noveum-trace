@@ -8,10 +8,13 @@ and context extraction for LiveKit integration with noveum-trace.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import logging
+import sys
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -1509,6 +1512,7 @@ def llm_reasoning_tokens(
     native_reasoning: Any,
     provider: Any = "",
     model: Any = "",
+    provider_tools: bool = False,
 ) -> tuple[Optional[int], int]:
     """
     Reasoning tokens for one LLM request, and its billable output tokens:
@@ -1523,6 +1527,10 @@ def llm_reasoning_tokens(
       (the Gemini plugin reports a missing total as 0). Other providers'
       totals can hold cache or tool tokens, so no reasoning is reported for
       them.
+    - Nothing is derived when the request carried ``provider_tools``, Gemini's
+      built-in search, URL context and similar (see
+      ``gemini_builtin_tools_sent``): Gemini counts their results in the total
+      too, and the usage cannot tell them apart from thoughts.
 
     Reasoning is ``None`` when there is nothing to report. A missing or
     malformed completion count bills as 0. Never raises on malformed counts.
@@ -1546,7 +1554,78 @@ def llm_reasoning_tokens(
     hint = f"{provider or ''} {model or ''}".lower()
     if not any(name in hint for name in REASONING_IN_TOTAL_PROVIDERS):
         return None, billable
-    if prompt is None or completion is None or not total:
+    if provider_tools or prompt is None or completion is None or not total:
         return None, billable
     derived = max(0, total - prompt - completion)
     return derived, billable + derived
+
+
+def _flatten_tools(tools: Any) -> Iterator[Any]:
+    if not isinstance(tools, (list, tuple)):
+        return
+    for tool in tools:
+        nested = getattr(tool, "tools", None)
+        if isinstance(nested, (list, tuple)):
+            yield from _flatten_tools(nested)
+        else:
+            yield tool
+
+
+@functools.lru_cache(maxsize=4)
+def _accepts_mixed_tools(create_tools_config: Any) -> bool:
+    try:
+        parameters = inspect.signature(create_tools_config).parameters
+    except (TypeError, ValueError):
+        return False
+    return "allow_mixed_tools" in parameters
+
+
+def _gemini_plugin_mixes_tools(model: Any) -> bool:
+    """Whether the loaded Gemini plugin sends built-in and function tools together to this model."""
+    plugin_utils = sys.modules.get("livekit.plugins.google.utils")
+    plugin_llm = sys.modules.get("livekit.plugins.google.llm")
+    create_tools_config = getattr(plugin_utils, "create_tools_config", None)
+    is_mixing_model = getattr(plugin_llm, "_is_gemini_3_or_newer", None) or getattr(
+        plugin_llm, "_is_gemini_3_model", None
+    )
+    if not callable(create_tools_config) or not callable(is_mixing_model):
+        return False
+    if not _accepts_mixed_tools(create_tools_config):
+        return False
+    try:
+        return bool(is_mixing_model(str(model)))
+    except Exception:
+        return False
+
+
+def gemini_builtin_tools_sent(
+    tools: Any, *, model: Any = "", provider: Any = ""
+) -> bool:
+    """
+    Whether a Gemini request with these tools carries a built-in tool.
+
+    livekit-plugins-google sends its built-in tools (``GoogleSearch``,
+    ``URLContext`` and similar) and ignores other providers' tools. Next to a
+    function tool it drops them, except from 1.6.6 on for Gemini 3 (and, in
+    some versions, newer) models on the Gemini API, not Vertex AI. Only
+    reads a plugin the app has already imported: importing it registers a
+    LiveKit plugin, which raises off the main thread.
+    """
+    gemini_tool = getattr(
+        sys.modules.get("livekit.plugins.google.tools"), "GeminiTool", None
+    )
+    if not isinstance(gemini_tool, type):
+        return False
+    try:
+        from livekit.agents.llm import ProviderTool
+    except ImportError:
+        return False
+    builtin = function = False
+    for tool in _flatten_tools(tools):
+        if isinstance(tool, gemini_tool):
+            builtin = True
+        elif not isinstance(tool, ProviderTool):
+            function = True
+    if not builtin or not function:
+        return builtin
+    return str(provider) != "Vertex AI" and _gemini_plugin_mixes_tools(model)
