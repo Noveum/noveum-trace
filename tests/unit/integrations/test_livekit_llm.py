@@ -11,6 +11,7 @@ from noveum_trace.integrations.livekit.livekit_llm import (
     _WrappedLLMStream,
 )
 from noveum_trace.integrations.livekit.livekit_utils import llm_reasoning_tokens
+from noveum_trace.utils.llm_utils import estimate_cost
 
 
 class AsyncStreamMock:
@@ -635,6 +636,25 @@ class TestTokenMetrics:
         wrapped_stream._add_token_metrics(attributes)
 
         assert "llm.reasoning_tokens" not in attributes
+
+    def test_no_derived_reasoning_with_gemini_provider_tools(self, wrapped_stream):
+        """Built-in tool results (URL context, search) are in Gemini's total too."""
+        provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
+        from livekit.agents.llm import CompletionUsage
+
+        wrapped_stream._tools = [provider_tool(id="gemini_url_context")]
+        wrapped_stream._usage = CompletionUsage(
+            completion_tokens=300, prompt_tokens=500, total_tokens=10800
+        )
+        attributes = {"llm.provider": "Gemini", "llm.model": "gemini-2.0-flash"}
+        wrapped_stream._add_token_metrics(attributes)
+        wrapped_stream._add_cost_metrics(attributes)
+
+        assert "llm.reasoning_tokens" not in attributes
+        completion_only = estimate_cost(
+            "gemini-2.0-flash", input_tokens=500, output_tokens=300
+        )
+        assert attributes["llm.cost.output"] == completion_only["output_cost"]
 
     def test_no_reasoning_tokens_when_total_absent(self, wrapped_stream):
         """No reasoning attribute is written when total_tokens is missing."""

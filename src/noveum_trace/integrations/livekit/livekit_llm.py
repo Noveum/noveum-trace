@@ -24,6 +24,7 @@ from noveum_trace.integrations.livekit.livekit_constants import (
 )
 from noveum_trace.integrations.livekit.livekit_utils import (
     create_constants_metadata,
+    has_provider_tools,
     llm_reasoning_tokens,
     serialize_chat_history,
 )
@@ -634,6 +635,7 @@ class _WrappedLLMStream:
                 native_reasoning=getattr(self._usage, "reasoning_tokens", None),
                 provider=attributes.get("llm.provider", ""),
                 model=attributes.get("llm.model", ""),
+                provider_tools=has_provider_tools(self._tools),
             )
             self._reasoning_result = cached
         return cached

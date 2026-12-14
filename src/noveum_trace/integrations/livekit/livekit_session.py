@@ -28,6 +28,7 @@ from noveum_trace.integrations.livekit.livekit_utils import (
     finalize_recorder_io,
     get_conversation_history_from_session,
     get_session_system_prompt,
+    has_provider_tools,
     llm_reasoning_tokens,
     resolve_recorder_audio_path,
     serialize_function_calls,
@@ -589,13 +590,28 @@ class _LiveKitTracingManager:
             return None
         return speech_id, self._build_llm_metrics(metrics)
 
-    def _session_llm_identity(self) -> tuple[Optional[str], Optional[str]]:
-        """Model and provider of the session's LLM.
+    def _current_agent(self) -> Any:
+        try:
+            return self.session.current_agent
+        except Exception:  # raises until the session has started an agent
+            return None
 
-        livekit-agents before 1.2.14 emits LLM metrics without ``metadata``, so
-        the session's own LLM is the only place the model name is known.
+    def _running_provider_tools(self) -> bool:
+        """Whether the LLM requests carry provider tools, the session's or the agent's."""
+        return has_provider_tools(
+            getattr(self.session, "tools", None)
+        ) or has_provider_tools(getattr(self._current_agent(), "tools", None))
+
+    def _session_llm_identity(self) -> tuple[Optional[str], Optional[str]]:
+        """Model and provider of the LLM the session is running.
+
+        livekit-agents before 1.2.12 emits LLM metrics without ``metadata``, so
+        the running LLM is the only place the model name is known. LiveKit uses
+        the current agent's own LLM when it has one, else the session's.
         """
-        llm = getattr(self.session, "llm", None)
+        llm = getattr(self._current_agent(), "llm", None)
+        if not isinstance(getattr(llm, "model", None), str):
+            llm = getattr(self.session, "llm", None)
         model = getattr(llm, "model", None)
         provider = getattr(llm, "provider", None)
         return (
@@ -635,6 +651,7 @@ class _LiveKitTracingManager:
             native_reasoning=getattr(metrics, "reasoning_tokens", None),
             provider=llm_metrics.get("llm.provider", ""),
             model=llm_metrics.get("llm.model", ""),
+            provider_tools=self._running_provider_tools(),
         )
         if reasoning is not None:
             llm_metrics["llm.reasoning_tokens"] = reasoning

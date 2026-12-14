@@ -1509,6 +1509,7 @@ def llm_reasoning_tokens(
     native_reasoning: Any,
     provider: Any = "",
     model: Any = "",
+    provider_tools: bool = False,
 ) -> tuple[Optional[int], int]:
     """
     Reasoning tokens for one LLM request, and its billable output tokens:
@@ -1523,6 +1524,9 @@ def llm_reasoning_tokens(
       (the Gemini plugin reports a missing total as 0). Other providers'
       totals can hold cache or tool tokens, so no reasoning is reported for
       them.
+    - Nothing is derived when the request carried ``provider_tools`` (Gemini's
+      built-in search, URL context and similar): Gemini counts their results
+      in the total too, and the usage cannot tell them apart from thoughts.
 
     Reasoning is ``None`` when there is nothing to report. A missing or
     malformed completion count bills as 0. Never raises on malformed counts.
@@ -1546,7 +1550,22 @@ def llm_reasoning_tokens(
     hint = f"{provider or ''} {model or ''}".lower()
     if not any(name in hint for name in REASONING_IN_TOTAL_PROVIDERS):
         return None, billable
-    if prompt is None or completion is None or not total:
+    if provider_tools or prompt is None or completion is None or not total:
         return None, billable
     derived = max(0, total - prompt - completion)
     return derived, billable + derived
+
+
+def has_provider_tools(tools: Any) -> bool:
+    """True if any tool, or any tool inside a toolset, runs on the provider's side."""
+    try:
+        from livekit.agents.llm import ProviderTool
+    except ImportError:
+        return False
+    if not isinstance(tools, (list, tuple)):
+        return False
+    return any(
+        isinstance(tool, ProviderTool)
+        or has_provider_tools(getattr(tool, "tools", None))
+        for tool in tools
+    )

@@ -12,9 +12,11 @@ import asyncio
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
+
+from noveum_trace.utils.llm_utils import estimate_cost
 
 # Skip all tests if LiveKit is not available
 try:
@@ -1954,7 +1956,7 @@ class TestBuildLLMMetrics:
     def test_model_falls_back_to_the_session_llm_without_metadata(
         self, mock_session: Mock
     ) -> None:
-        """livekit-agents before 1.2.14: no metadata, so the session's LLM names the model."""
+        """livekit-agents before 1.2.12: no metadata, so the session's LLM names the model."""
         mock_session.llm = Mock(model="gemini-3.8-flash", provider="google")
         manager = _LiveKitTracingManager(session=mock_session)
         metrics = self._metrics(
@@ -1966,6 +1968,44 @@ class TestBuildLLMMetrics:
         assert result["llm.model"] == "gemini-3.8-flash"
         assert result["llm.provider"] == "google"
         assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_model_falls_back_to_the_running_agents_own_llm(
+        self, mock_session: Mock
+    ) -> None:
+        """LiveKit runs Agent(llm=...) over the session's LLM, so that one names the model."""
+        mock_session.llm = Mock(model="gpt-4o-mini", provider="api.openai.com")
+        mock_session.current_agent = Mock(
+            llm=Mock(model="gemini-3.8-flash", provider="google")
+        )
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.model"] == "gemini-3.8-flash"
+        assert result["llm.provider"] == "google"
+        assert result["llm.reasoning_tokens"] == 126
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_model_falls_back_to_the_session_llm_when_no_agent_runs(
+        self, mock_session: Mock
+    ) -> None:
+        """current_agent raises before the session starts; the session's LLM is used."""
+        type(mock_session).current_agent = PropertyMock(
+            side_effect=RuntimeError("VoiceAgent isn't running")
+        )
+        mock_session.llm = Mock(model="gemini-3.8-flash", provider="google")
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=18, completion_tokens=18, total_tokens=162
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.model"] == "gemini-3.8-flash"
 
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
     def test_no_model_anywhere_records_no_reasoning(self, mock_session: Mock) -> None:
@@ -2007,6 +2047,32 @@ class TestBuildLLMMetrics:
         result = manager._build_llm_metrics(metrics)
 
         assert "llm.reasoning_tokens" not in result
+
+    @pytest.mark.parametrize("owner", ["session", "agent"])
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_no_derived_reasoning_with_gemini_provider_tools(
+        self, mock_session: Mock, owner: str
+    ) -> None:
+        """Built-in tool results (URL context, search) are in Gemini's total too."""
+        provider_tool = pytest.importorskip("livekit.agents.llm").ProviderTool
+        tools = [provider_tool(id="gemini_url_context")]
+        mock_session.tools = tools if owner == "session" else []
+        mock_session.current_agent = Mock(tools=tools if owner == "agent" else [])
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=500,
+            completion_tokens=300,
+            total_tokens=10800,
+            metadata=Mock(model_name="gemini-2.0-flash", model_provider="Gemini"),
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        completion_only = estimate_cost(
+            "gemini-2.0-flash", input_tokens=500, output_tokens=300
+        )
+        assert "llm.reasoning_tokens" not in result
+        assert result["llm.cost.output"] == completion_only["output_cost"]
 
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
     def test_no_reasoning_tokens_when_total_absent(self, mock_session: Mock) -> None:
