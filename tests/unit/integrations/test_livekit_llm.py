@@ -674,6 +674,25 @@ class TestTokenMetrics:
         )
         assert attributes["llm.cost.output"] == expected["output_cost"]
 
+    @pytest.mark.parametrize(
+        "provider, reasoning", [("Gemini", None), ("Vertex AI", 10000)]
+    )
+    def test_span_passes_its_model_and_provider_to_the_tool_check(
+        self, wrapped_stream, gemini_tools, gemini_plugin, provider, reasoning
+    ):
+        """Gemini 3 on the Gemini API gets both kinds of tool; Vertex AI drops built-ins."""
+        from livekit.agents.llm import CompletionUsage
+
+        gemini_plugin("1.8.9")
+        wrapped_stream._tools = [gemini_tools.end_call, gemini_tools.url_context()]
+        wrapped_stream._usage = CompletionUsage(
+            completion_tokens=300, prompt_tokens=500, total_tokens=10800
+        )
+        attributes = {"llm.provider": provider, "llm.model": "gemini-3-flash"}
+        wrapped_stream._add_token_metrics(attributes)
+
+        assert attributes.get("llm.reasoning_tokens") == reasoning
+
     def test_no_reasoning_tokens_when_total_absent(self, wrapped_stream):
         """No reasoning attribute is written when total_tokens is missing."""
         wrapped_stream._usage = Mock(
@@ -811,6 +830,11 @@ class TestGeminiBuiltinToolsSent:
                 lambda t: [t.toolset(t.url_context())], True, id="inside a toolset"
             ),
             pytest.param(
+                lambda t: [t.toolset(t.toolset(t.url_context()))],
+                True,
+                id="inside a nested toolset",
+            ),
+            pytest.param(
                 lambda t: [t.other_provider_tool(), t.url_context()],
                 True,
                 id="other provider's tool is ignored",
@@ -837,6 +861,9 @@ class TestGeminiBuiltinToolsSent:
         "plugin, model, provider, sent",
         [
             pytest.param("1.8.9", "gemini-3-flash", "Gemini", True, id="Gemini 3"),
+            pytest.param(
+                "1.8.9", "Gemini-3-Pro", "Gemini", True, id="upper-case model name"
+            ),
             pytest.param("1.8.9", "gemini-4-argon", "Gemini", True, id="Gemini 4"),
             pytest.param("1.8.9", "gemini-3-flash", "Vertex AI", False, id="Vertex AI"),
             pytest.param("1.8.9", "gemini-2.5-flash", "Gemini", False, id="2.5"),
@@ -848,46 +875,53 @@ class TestGeminiBuiltinToolsSent:
         ],
     )
     def test_newer_plugins_send_both_kinds_to_newer_models(
-        self, gemini_tools, monkeypatch, plugin, model, provider, sent
+        self, gemini_tools, gemini_plugin, plugin, model, provider, sent
     ):
-        import sys
-        import types
-
-        plugin_utils = types.ModuleType("livekit.plugins.google.utils")
-        plugin_llm = types.ModuleType("livekit.plugins.google.llm")
-        exec(
-            {
-                "1.5.2": "def create_tools_config(tool_ctx, *, _only_single_type=False): ...",
-                "1.6.6": "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
-                "1.8.9": "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...",
-            }[plugin],
-            plugin_utils.__dict__,
-        )
-        exec(
-            "def _is_gemini_3_model(model):\n    return 'gemini-3' in model\n",
-            plugin_llm.__dict__,
-        )
-        if plugin == "1.8.9":
-            exec(
-                "def _is_gemini_3_or_newer(model):\n"
-                "    return 'gemini-3' in model or 'gemini-4' in model\n",
-                plugin_llm.__dict__,
-            )
-        monkeypatch.setitem(sys.modules, "livekit.plugins.google.utils", plugin_utils)
-        monkeypatch.setitem(sys.modules, "livekit.plugins.google.llm", plugin_llm)
+        gemini_plugin(plugin)
         tools = [gemini_tools.end_call, gemini_tools.url_context()]
 
         assert gemini_builtin_tools_sent(tools, model=model, provider=provider) is sent
+
+    def test_function_tools_alone_send_no_built_in_tool(
+        self, gemini_tools, gemini_plugin
+    ):
+        gemini_plugin("1.8.9")
+
+        assert (
+            gemini_builtin_tools_sent(
+                [gemini_tools.end_call], model="gemini-3-flash", provider="Gemini"
+            )
+            is False
+        )
 
     def test_never_imports_the_google_plugin(self, monkeypatch):
         """Importing it registers a LiveKit plugin, which raises off the main thread."""
         import sys
 
+        attempted = []
+
+        class RecordImports:
+            def find_spec(self, name, path=None, target=None):
+                if name == "livekit.plugins" or name.startswith(
+                    "livekit.plugins.google"
+                ):
+                    attempted.append(name)
+                return None
+
         for name in [m for m in sys.modules if m.startswith("livekit.plugins.google")]:
             monkeypatch.delitem(sys.modules, name)
+        monkeypatch.setattr(sys, "meta_path", [RecordImports(), *sys.meta_path])
 
         assert gemini_builtin_tools_sent([object()]) is False
-        assert not [m for m in sys.modules if m.startswith("livekit.plugins.google")]
+        assert attempted == []
+
+    def test_false_when_the_plugin_module_is_stubbed(self, gemini_tools, monkeypatch):
+        import sys
+        from unittest.mock import MagicMock
+
+        monkeypatch.setitem(sys.modules, "livekit.plugins.google.tools", MagicMock())
+
+        assert gemini_builtin_tools_sent([gemini_tools.url_context()]) is False
 
     def test_false_without_the_google_plugin(self, gemini_tools, monkeypatch):
         import sys

@@ -67,3 +67,35 @@ def gemini_tools(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         end_call=end_call,
         toolset=Tools,
     )
+
+
+_PLUGIN_SOURCES = {
+    "1.5.2": (
+        "def create_tools_config(tool_ctx, *, _only_single_type=False): ...\n",
+        "def _is_gemini_3_model(model):\n    return 'gemini-3' in model.lower()\n",
+    ),
+    "1.6.6": (
+        "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...\n",
+        "def _is_gemini_3_model(model):\n    return 'gemini-3' in model.lower()\n",
+    ),
+    "1.8.9": (
+        "def create_tools_config(tool_ctx, *, allow_mixed_tools=True): ...\n",
+        "def _is_gemini_3_model(model):\n    return 'gemini-3' in model.lower()\n"
+        "def _is_gemini_3_or_newer(model):\n"
+        "    return 'gemini-3' in model.lower() or 'gemini-4' in model.lower()\n",
+    ),
+}
+
+
+@pytest.fixture
+def gemini_plugin(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Stand in livekit-plugins-google's tool-mixing code as a given version has it."""
+
+    def install(version: str) -> None:
+        utils_source, llm_source = _PLUGIN_SOURCES[version]
+        for name, source in (("utils", utils_source), ("llm", llm_source)):
+            module = types.ModuleType(f"livekit.plugins.google.{name}")
+            exec(source, module.__dict__)
+            monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    return install

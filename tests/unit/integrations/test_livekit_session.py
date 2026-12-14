@@ -1989,13 +1989,65 @@ class TestBuildLLMMetrics:
         assert result["llm.provider"] == "google"
         assert result["llm.reasoning_tokens"] == 126
 
+    @pytest.mark.parametrize(
+        "provider, reasoning", [("Gemini", None), ("Vertex AI", 10000)]
+    )
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_metrics_pass_their_model_and_provider_to_the_tool_check(
+        self,
+        mock_session: Mock,
+        gemini_tools: Any,
+        gemini_plugin: Any,
+        provider: str,
+        reasoning: Any,
+    ) -> None:
+        """Gemini 3 on the Gemini API gets both kinds of tool; Vertex AI drops built-ins."""
+        gemini_plugin("1.8.9")
+        mock_session.tools = [gemini_tools.end_call, gemini_tools.url_context()]
+        mock_session.mcp_servers = None
+        mock_session.current_agent = Mock(tools=[], mcp_servers=None)
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=500,
+            completion_tokens=300,
+            total_tokens=10800,
+            metadata=Mock(model_name="gemini-3-flash", model_provider=provider),
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result.get("llm.reasoning_tokens") == reasoning
+
+    @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
+    def test_session_mcp_servers_count_before_an_agent_runs(
+        self, mock_session: Mock, gemini_tools: Any
+    ) -> None:
+        """Their function tools make the plugin drop the built-in tool."""
+        type(mock_session).current_agent = PropertyMock(
+            side_effect=RuntimeError("VoiceAgent isn't running")
+        )
+        mock_session.tools = [gemini_tools.url_context()]
+        mock_session.mcp_servers = [Mock()]
+        manager = _LiveKitTracingManager(session=mock_session)
+        metrics = self._metrics(
+            prompt_tokens=500,
+            completion_tokens=300,
+            total_tokens=10800,
+            metadata=Mock(model_name="gemini-2.0-flash", model_provider="Gemini"),
+        )
+
+        result = manager._build_llm_metrics(metrics)
+
+        assert result["llm.reasoning_tokens"] == 10000
+
+    @pytest.mark.parametrize("agent_model", ["unknown", ""])
     @patch("noveum_trace.integrations.livekit.livekit_session.LIVEKIT_AVAILABLE", True)
     def test_agent_llm_without_a_model_name_falls_back_to_the_session_llm(
-        self, mock_session: Mock
+        self, mock_session: Mock, agent_model: str
     ) -> None:
         """A FallbackAdapter reports LiveKit's placeholder model, "unknown"."""
         mock_session.llm = Mock(model="gemini-3.8-flash", provider="google")
-        mock_session.current_agent = Mock(llm=Mock(model="unknown", provider=None))
+        mock_session.current_agent = Mock(llm=Mock(model=agent_model, provider=None))
         manager = _LiveKitTracingManager(session=mock_session)
         metrics = self._metrics(
             prompt_tokens=18, completion_tokens=18, total_tokens=162
