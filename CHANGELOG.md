@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.x] — Current (2026)
 
+### Unreleased
+
+- **A status you set inside a context manager is kept.** `trace_operation`, `trace_llm_call`, `trace_agent_operation`, `trace_batch_operation`, `trace_pipeline_stage` and `create_child_span` used to set every span to `ok` when the block exited without an exception, so `span.set_status("error", "handled failure")` was lost. Now they only fill in `ok` when the status is still unset. An exception that escapes the block still sets `error`.
+- **Traces report their failed spans.** A finished trace whose spans failed used to export `status: "ok"` and `error_count: 0` (for example a LangGraph run traced with `NoveumTraceCallbackHandler` where a node raised), because spans finished through the client were never counted. `error_count` is now the number of spans with status `error`, and a trace without an explicit status exports `error`, with `status_message` taken from the root span or else the first failed span. A status you set on the trace yourself is not changed.
+
 ### 1.7.0
 
 - **Audio uploads carry their real file type.** `send_audio` used to name every recording `<uuid>.wav` and send it as `audio/wav`, so Ogg Opus voice recordings were stored as WAV. The file name and content type now follow the audio's `format` (or `content_type`) metadata, for example `<uuid>.ogg` with `audio/ogg`, and `opus` maps to Ogg. Audio without either still uploads as WAV.
