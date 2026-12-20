@@ -173,7 +173,9 @@ def _integration_options(name: str, settings: dict[str, Any]) -> dict[str, Any]:
     # YAML/env values may be strings: "false" must not reach setup as truthy.
     options = {k: v for k, v in settings.items() if k != "enabled"}
     for key, value in options.items():
-        if key.startswith("capture_") or key == "replace_processors":
+        if isinstance(key, str) and (
+            key.startswith("capture_") or key == "replace_processors"
+        ):
             options[key] = _parse_config_bool(
                 value, field_name=f"integrations.{name}.{key}"
             )
