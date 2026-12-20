@@ -203,9 +203,7 @@ async def test_metrics_flags_auto_enabled_when_unset(make_pipeline: Any) -> None
 
     tracer = _tracer(record_audio=False, auto_enable_metrics=True)
     pipeline = tracer.observe_pipeline(make_pipeline(2))
-    params = PipelineParams()
-    assert params.enable_metrics is False  # precondition (Pipecat default)
-    assert params.enable_usage_metrics is False
+    params = PipelineParams(enable_metrics=False, enable_usage_metrics=False)
     task = PipelineTask(pipeline, params=params)
 
     await tracer.register_task_handlers(task)
@@ -221,7 +219,10 @@ async def test_metrics_flags_not_touched_when_auto_disabled(make_pipeline: Any) 
 
     tracer = _tracer(record_audio=False, auto_enable_metrics=False)
     pipeline = tracer.observe_pipeline(make_pipeline(2))
-    task = PipelineTask(pipeline, params=PipelineParams())
+    task = PipelineTask(
+        pipeline,
+        params=PipelineParams(enable_metrics=False, enable_usage_metrics=False),
+    )
 
     await tracer.register_task_handlers(task)
 
