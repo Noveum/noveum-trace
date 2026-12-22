@@ -12,6 +12,7 @@ from noveum_trace.guard.types import (
     Phase,
     PolicyContext,
     PolicyDeps,
+    PolicyMode,
 )
 
 
@@ -27,6 +28,9 @@ class AbstractPolicy(ABC):
 
     name: str  # must be set as a class attribute
     mode: EnforcementMode = EnforcementMode.strict
+    # Only ``enforce`` lets this policy stop a call; applied by the engine, so
+    # subclasses return their real verdict and need not check it.
+    policy_mode: PolicyMode = PolicyMode.enforce
     fail_closed: bool = True  # block on unexpected exception (safe default)
     priority: int = 100  # lower = runs first; ties broken by registration order
     # Backend limit type sent as ``blockedBy`` when this policy blocks a call.

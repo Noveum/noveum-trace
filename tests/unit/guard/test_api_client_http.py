@@ -482,6 +482,7 @@ class TestFetchRemotePolicies:
                 "type": "cost_cap",
                 "name": "Monthly budget",
                 "fail_closed": True,
+                "policy_mode": "ENFORCE",
                 "policy_id": "p1",
                 "max_usd": 1500,
                 "window": "30d_rolling",
@@ -521,6 +522,7 @@ class TestFetchRemotePolicies:
                 "type": "rate_limit",
                 "name": "Burst rate",
                 "fail_closed": True,
+                "policy_mode": "ENFORCE",
                 "policy_id": "p2",
                 "windows": [
                     {

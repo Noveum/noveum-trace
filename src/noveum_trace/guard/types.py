@@ -13,6 +13,18 @@ class EnforcementMode(str, Enum):
     non_strict = "non_strict"  # pre decides locally; post reports
 
 
+class PolicyMode(str, Enum):
+    """Whether a policy's block verdict is applied (the backend's ``mode`` field).
+
+    Not to be confused with ``EnforcementMode``, which selects how a cost cap
+    accounts for spend.
+    """
+
+    enforce = "ENFORCE"  # a block verdict stops the call
+    shadow = "SHADOW"  # evaluated and logged, never blocks
+    off = "OFF"  # never blocks and logs nothing; usage is still metered
+
+
 class Action(str, Enum):
     block = "block"
     allow = "allow"
