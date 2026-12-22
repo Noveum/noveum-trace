@@ -7,7 +7,7 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from noveum_trace.guard.exceptions import GuardBackendUnavailable
-from noveum_trace.guard.types import PolicyContext
+from noveum_trace.guard.types import PolicyContext, PolicyMode
 
 if TYPE_CHECKING:
     from noveum_trace.guard.engine import PolicyEngine
@@ -259,8 +259,14 @@ class PolicyPoller:
 
             if policy_name in existing:
                 # Update params on the live policy object (thread-safe via its lock).
+                live = existing[policy_name]
+                new_mode = _policy_mode(config, default=live.policy_mode)
+                # Stop enforcing before the new limits land, start enforcing after:
+                # no call may be blocked by a limit that was only ever in Shadow.
+                if new_mode != PolicyMode.enforce:
+                    live.policy_mode = new_mode
                 try:
-                    existing[policy_name].update_params(config)
+                    live.update_params(config)
                     _log.debug(
                         "PolicyPoller: updated params for policy %r", policy_name
                     )
@@ -270,6 +276,7 @@ class PolicyPoller:
                         policy_name,
                         exc,
                     )
+                live.policy_mode = new_mode
             else:
                 # Instantiate and attach a new policy from the registry.
                 cls = _POLICY_TYPE_REGISTRY.get(policy_type)
@@ -307,6 +314,25 @@ class PolicyPoller:
                     )
 
 
+def _policy_mode(config: dict[str, Any], default: PolicyMode) -> PolicyMode:
+    """Read ``policy_mode`` from a policy config; ``default`` when it is absent.
+
+    An unrecognised value enforces, so a typo cannot silently disable a limit.
+    """
+    value = config.get("policy_mode")
+    if value is None:
+        return default
+    try:
+        return PolicyMode(value)
+    except ValueError:
+        _log.warning(
+            "PolicyPoller: unknown mode %r for policy %r — enforcing it",
+            value,
+            config.get("name", config.get("type", "")),
+        )
+        return PolicyMode.enforce
+
+
 def _instantiate_policy(cls: type, name: str, config: dict[str, Any]) -> AbstractPolicy:
     """Construct a policy instance from a backend config dict.
 
@@ -324,4 +350,5 @@ def _instantiate_policy(cls: type, name: str, config: dict[str, Any]) -> Abstrac
     policy = cls(**filtered)
     # Override name if the backend supplied an explicit one.
     policy.name = name
+    policy.policy_mode = _policy_mode(config, default=policy.policy_mode)
     return policy
