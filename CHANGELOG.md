@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.x] — Current (2026)
 
-### Unreleased
+### 1.7.1
 
 - **LiveKit Gemini calls with built-in tools no longer bill the tool results as output.** Gemini counts the results of its built-in tools (Google Search, URL context, Maps, file search, code execution) in `total_tokens` alongside its thinking, and LiveKit's usage cannot tell the two apart. When a request actually sends such a tool, `llm.reasoning_tokens` is left out and `llm.cost.output` covers completion tokens only, as in 1.6.0. livekit-plugins-google drops its built-in tools from a request that also has function tools (except where the plugin sends both: from 1.6.6, Gemini 3 models, and in some versions Gemini 4, on the Gemini API rather than Vertex AI), so those requests keep their reasoning count as in 1.7.0. The LLM span checks the tools passed to `chat()`. The session's LLM metrics check the session's and the current agent's tools and MCP servers, so a built-in tool that a custom `llm_node` adds to one call is still counted as reasoning there. This needs livekit-plugins-google 1.3.10 or later, where built-in tools are LiveKit `ProviderTool`s; with older plugins, which take `gemini_tools=` on the LLM, nothing changes from 1.7.0.
 - **LiveKit session metrics name the agent's own LLM.** On livekit-agents before 1.2.12, whose LLM metrics carry no model, the model and cost used to come from the session's LLM even when the running `Agent` had its own `llm=`. They now come from the LLM LiveKit actually runs: the current agent's, else the session's. An agent LLM without its own model name (such as a `FallbackAdapter`, which reports `"unknown"`) still falls back to the session's LLM.
