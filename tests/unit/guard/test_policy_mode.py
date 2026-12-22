@@ -26,7 +26,22 @@ from noveum_trace.guard.types import (
     PolicyMode,
 )
 
-ENGINE_LOGGER = "noveum_trace.guard.engine"
+ENGINE_LOGGER = logging.getLogger("noveum_trace.guard.engine")
+
+
+@pytest.fixture
+def engine_log(caplog):
+    """caplog attached to the engine logger itself.
+
+    setup_sdk_logging() stops noveum_trace loggers from propagating to root, so
+    plain caplog sees nothing once another test has initialised the SDK.
+    """
+    ENGINE_LOGGER.addHandler(caplog.handler)
+    propagate, ENGINE_LOGGER.propagate = ENGINE_LOGGER.propagate, False
+    with caplog.at_level(logging.DEBUG, logger=ENGINE_LOGGER.name):
+        yield caplog
+    ENGINE_LOGGER.propagate = propagate
+    ENGINE_LOGGER.removeHandler(caplog.handler)
 
 
 def _ctx() -> PolicyContext:
@@ -165,34 +180,32 @@ class TestShadow:
         assert block is not None
         assert block.policy_name == "limit"
 
-    def test_warns_once_until_back_under_the_limit(self, caplog):
+    def test_warns_once_until_back_under_the_limit(self, engine_log):
         api, engine, poller = _guard(_cost_row("SHADOW"))
 
         def warnings_after_calls(n):
-            caplog.clear()
+            engine_log.clear()
             for _ in range(n):
                 engine.pre_call(_req(), _ctx())
-            return [r for r in caplog.records if r.levelno == logging.WARNING]
+            return [r for r in engine_log.records if r.levelno == logging.WARNING]
 
-        with caplog.at_level(logging.DEBUG, logger=ENGINE_LOGGER):
-            first = warnings_after_calls(3)
-            assert len(first) == 1
-            assert "'cap' is in Shadow mode" in first[0].getMessage()
-            assert warnings_after_calls(2) == []
+        first = warnings_after_calls(3)
+        assert len(first) == 1
+        assert "'cap' is in Shadow mode" in first[0].getMessage()
+        assert warnings_after_calls(2) == []
 
-            api.rows = [_cost_row("SHADOW", max_usd=1000.0)]
-            poller.force_refresh()
-            assert warnings_after_calls(1) == []
+        api.rows = [_cost_row("SHADOW", max_usd=1000.0)]
+        poller.force_refresh()
+        assert warnings_after_calls(1) == []
 
-            api.rows = [_cost_row("SHADOW")]
-            poller.force_refresh()
-            assert len(warnings_after_calls(2)) == 1
+        api.rows = [_cost_row("SHADOW")]
+        poller.force_refresh()
+        assert len(warnings_after_calls(2)) == 1
 
-    def test_off_logs_nothing(self, caplog):
+    def test_off_logs_nothing(self, engine_log):
         _, engine, _ = _guard(_cost_row("OFF"))
-        with caplog.at_level(logging.DEBUG, logger=ENGINE_LOGGER):
-            engine.pre_call(_req(), _ctx())
-        assert caplog.records == []
+        engine.pre_call(_req(), _ctx())
+        assert engine_log.records == []
 
     def test_policy_exception_does_not_block(self):
         class Broken(AbstractPolicy):
