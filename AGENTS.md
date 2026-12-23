@@ -329,6 +329,17 @@ workflow.add_node("agent", agent_node)
 app = workflow.compile()
 result = app.invoke({"input": "Hello"}, config={"callbacks": [handler]})
 
+# Session ID: LangGraph's configurable.thread_id becomes the trace's session_id.
+# For plain LangChain chains and model calls, pass it as metadata instead.
+app.invoke(
+    {"input": "Hello"},
+    config={"callbacks": [handler], "configurable": {"thread_id": "conversation-42"}},
+)
+chain.invoke(
+    {"topic": "AI"},
+    config={"callbacks": [handler], "metadata": {"session_id": "conversation-42"}},
+)
+
 # IMPORTANT: Do NOT share a handler instance across concurrent operations
 # (threads, asyncio.gather). Create a new handler per concurrent call:
 import asyncio

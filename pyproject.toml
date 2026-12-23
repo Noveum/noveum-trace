@@ -99,6 +99,7 @@ dev = [
     "openai>=1.0.0",
     "anthropic>=0.3.0",
     "langchain-core>=0.1.0",
+    "langchain>=1.0.0; python_version>='3.10'",  # Brings in LangGraph
     "boto3>=1.34.0",
 
     # Development utilities

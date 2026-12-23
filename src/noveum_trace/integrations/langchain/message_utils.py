@@ -57,6 +57,29 @@ def message_to_dict(msg: Any) -> dict[str, Any]:
         }
 
 
+def extract_system_prompt(message_dicts: list[dict[str, Any]]) -> Optional[str]:
+    """
+    Join the text of every system message.
+
+    Args:
+        message_dicts: Messages converted with message_to_dict()
+
+    Returns:
+        System prompt text, or None if there is none
+    """
+    texts: list[str] = []
+    for message in message_dicts:
+        if message.get("type") != "system":
+            continue
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            text = block.get("text") if isinstance(block, dict) else block
+            if isinstance(text, str) and text:
+                texts.append(text)
+    return "\n\n".join(texts) or None
+
+
 def is_langchain_message(obj: Any) -> bool:
     """
     Check if object is a LangChain message.

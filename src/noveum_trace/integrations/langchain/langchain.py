@@ -36,12 +36,14 @@ from noveum_trace.integrations.langchain.langchain_utils import (
     extract_function_definition_info,
     extract_langgraph_metadata,
     extract_noveum_metadata,
+    extract_session_id,
     extract_tool_calls_from_response,
     extract_tool_function_name,
     get_operation_name,
 )
 from noveum_trace.integrations.langchain.message_utils import (
     extract_and_process_images,
+    extract_system_prompt,
     message_to_dict,
     process_chain_inputs_outputs,
     process_images_from_prompts,
@@ -925,6 +927,32 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
         operation_name: str,
         run_id: Optional[UUID] = None,
         parent_run_id: Optional[UUID] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> tuple[Any, bool]:
+        """
+        Get or create the trace for a run and record the run's session ID on it.
+
+        Args:
+            operation_name: Name for the operation
+            run_id: Current run ID
+            parent_run_id: LangChain parent run ID (None for root calls)
+            metadata: LangChain metadata dict
+
+        Returns:
+            (trace, should_manage_lifecycle) tuple
+        """
+        trace, should_manage = self._resolve_trace(
+            operation_name, run_id, parent_run_id
+        )
+        if trace is not None:
+            trace.set_missing_metadata(session_id=extract_session_id(metadata))
+        return trace, should_manage
+
+    def _resolve_trace(
+        self,
+        operation_name: str,
+        run_id: Optional[UUID] = None,
+        parent_run_id: Optional[UUID] = None,
     ) -> tuple[Any, bool]:
         """
         Get existing trace from global context or create new one.
@@ -941,7 +969,11 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
         Returns:
             (trace, should_manage_lifecycle) tuple
         """
-        from noveum_trace.core.context import get_current_trace, set_current_trace
+        from noveum_trace.core.context import (
+            detach_current_context,
+            get_current_trace,
+            set_current_trace,
+        )
 
         # Handle case where run_id is None (for testing)
         if run_id is None:
@@ -965,7 +997,9 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
         existing_root_trace = self._get_root_trace(root_run_id)
         if existing_root_trace is not None:
             # Reuse the root trace
-            set_current_trace(existing_root_trace)
+            if get_current_trace() is not existing_root_trace:
+                detach_current_context()
+                set_current_trace(existing_root_trace)
             return existing_root_trace, False
 
         # Check global context as fallback
@@ -973,6 +1007,9 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
         if existing_trace is not None:
             # Use existing trace from context
             return existing_trace, False
+
+        # Runs started together (asyncio.gather) must not join each other's trace
+        detach_current_context()
 
         # Create new trace only for root calls
         if parent_run_id is None:
@@ -1320,7 +1357,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Get or create trace context
             trace, should_manage = self._get_or_create_trace_context(
-                span_name, run_id, parent_run_id
+                span_name, run_id, parent_run_id, metadata=metadata
             )
 
             # Extract the actual model name and provider
@@ -1564,7 +1601,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Get or create trace context
             trace, should_manage = self._get_or_create_trace_context(
-                span_name, run_id, parent_run_id
+                span_name, run_id, parent_run_id, metadata=metadata
             )
 
             # Convert messages to dicts using existing message_to_dict
@@ -1713,6 +1750,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Analyze message content
             has_system_prompt = any(m.get("type") == "system" for m in flat_messages)
+            system_prompt = extract_system_prompt(flat_messages)
             has_tool_calls = any(m.get("tool_calls") for m in flat_messages)
 
             # Update span with processed messages and image information
@@ -1722,6 +1760,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
                     "llm.input.message_count": len(flat_messages),
                     "llm.input.has_system_prompt": has_system_prompt,
                     "llm.input.has_tool_calls": has_tool_calls,
+                    **({"llm.system_prompt": system_prompt} if system_prompt else {}),
                 }
             )
 
@@ -2014,7 +2053,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Get or create trace context
             trace, should_manage = self._get_or_create_trace_context(
-                span_name, run_id, parent_run_id
+                span_name, run_id, parent_run_id, metadata=metadata
             )
 
             # Build base attributes
@@ -2611,7 +2650,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Get or create trace context
             trace, should_manage = self._get_or_create_trace_context(
-                span_name, run_id, parent_run_id
+                span_name, run_id, parent_run_id, metadata=metadata
             )
 
             # Create span for agent
@@ -2848,7 +2887,7 @@ class NoveumTraceCallbackHandler(BaseCallbackHandler):
 
             # Get or create trace context
             trace, should_manage = self._get_or_create_trace_context(
-                span_name, run_id, parent_run_id
+                span_name, run_id, parent_run_id, metadata=metadata
             )
 
             # Build span attributes
