@@ -340,6 +340,26 @@ def extract_noveum_metadata(metadata: Optional[dict[str, Any]]) -> dict[str, Any
     return result
 
 
+def extract_session_id(metadata: Optional[dict[str, Any]]) -> Optional[str]:
+    """
+    Find the conversation a run belongs to.
+
+    LangGraph copies ``configurable.thread_id`` into the callback metadata. An
+    explicit ``session_id`` takes precedence over it.
+
+    Args:
+        metadata: LangChain metadata dict
+
+    Returns:
+        Session ID, or None if the caller gave none
+    """
+    for key in ("session_id", "thread_id", "conversation_id"):
+        value = (metadata or {}).get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
 def get_operation_name(
     event_type: str,
     serialized: Optional[dict[str, Any]],

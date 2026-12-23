@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.x] — Current (2026)
 
+### Unreleased
+
+- **LangGraph and LangChain traces carry a session ID.** `NoveumTraceCallbackHandler` now fills the trace's `session_id` from the run's metadata: `session_id`, else `thread_id` (LangGraph's `configurable.thread_id`), else `conversation_id`. Recent `langchain-core` versions do not pass `configurable` to callbacks outside LangGraph, so for plain chains and model calls use `config={"metadata": {"session_id": ...}}`. A session ID already on the trace is kept. If your thread IDs are personal data, such as phone numbers, `security.pii_enabled` replaces them with tokens like any other value.
+- **Chat model spans carry `llm.system_prompt`.** The system messages of a LangChain or LangGraph model call were only inside `llm.input.messages`, where Noveum does not look for the system prompt. Several system messages are joined with a blank line.
+- **`trace_context(user_id=..., session_id=..., request_id=...)` reaches the trace.** These ids were only added to some spans as `context.*`. They are now also set on the current trace and on traces started inside the block, unless the trace already has them.
+- **Concurrent LangGraph runs no longer end up in one trace.** With `asyncio.gather`, runs with their own handlers could join each other's trace if tracing had already been used in the same task.
+
 ### 1.7.1
 
 - **NovaGuard follows a policy's Shadow and Off modes.** The SDK used to ignore the mode and enforce every enabled cost cap and rate limit, so a policy set to Shadow could block real calls. Now only Enforce (or no mode) blocks. A Shadow policy is still evaluated: the first call it would have blocked logs a warning (set `NOVEUM_LOG_LEVEL=WARNING` to see it; the SDK shows only errors by default), later ones log at debug level until it is back under its limit. Off never blocks and logs nothing. Usage is recorded in all three modes, and calls a Shadow policy would have blocked are not reported to Noveum as violations. A mode changed in Noveum reaches a running process at its next policy sync (about a minute). For policies created in code, set `policy.policy_mode = PolicyMode.shadow` (`from noveum_trace.guard import PolicyMode`). When NovaGuard cannot reach Noveum it still blocks every guarded call, whatever the modes, unless `guard_fail_open_on_backend_unavailable=True`.
