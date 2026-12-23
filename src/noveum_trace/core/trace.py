@@ -311,10 +311,26 @@ class Trace:
         self.end_time = end_time or datetime.now(timezone.utc)
         self.duration_ms = (self.end_time - self.start_time).total_seconds() * 1000
 
+        # Count error spans. Spans finished through client.finish_span() (all
+        # context managers and integrations) never pass through
+        # self.finish_span(), so the running count can miss them. Keep the
+        # larger value so a count an integration raised itself is not lowered.
+        error_spans = [span for span in self.spans if span.status == SpanStatus.ERROR]
+        self.error_count = max(self.error_count, len(error_spans))
+
         # Set default status if not set
         if self.status == SpanStatus.UNSET:
             if self.error_count > 0:
                 self.status = SpanStatus.ERROR
+                if self.status_message is None:
+                    # Prefer the root span's message, else the first error span's
+                    candidates = error_spans
+                    if self.root_span in error_spans:
+                        candidates = [self.root_span] + error_spans
+                    self.status_message = next(
+                        (s.status_message for s in candidates if s.status_message),
+                        None,
+                    )
             else:
                 self.status = SpanStatus.OK
 

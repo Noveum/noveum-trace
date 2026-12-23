@@ -129,7 +129,8 @@ class TraceContextManager:
                 # Record exception if one occurred
                 self.span.record_exception(exc_val)
                 self.span.set_status(SpanStatus.ERROR, str(exc_val))
-            else:
+            elif self.span.status == SpanStatus.UNSET:
+                # Default to OK only if the user didn't set a status in the block
                 self.span.set_status(SpanStatus.OK)
 
             self.client.finish_span(self.span)
@@ -665,7 +666,9 @@ def create_child_span(
             child_span.set_status(SpanStatus.ERROR, str(e))
             raise
         else:
-            child_span.set_status(SpanStatus.OK)
+            # Default to OK only if the user didn't set a status in the block
+            if child_span.status == SpanStatus.UNSET:
+                child_span.set_status(SpanStatus.OK)
         finally:
             client.finish_span(child_span)
 
