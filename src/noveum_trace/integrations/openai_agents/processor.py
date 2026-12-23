@@ -706,10 +706,10 @@ def setup_openai_agents_tracing(
 
     Returns:
         The registered :class:`NoveumTraceProcessor`. If one this function
-        registered is still registered, it is reused: any ``capture_*`` option
-        this call sets to ``False`` is turned off on it, options not passed are
-        left as they are, and ``replace_processors`` is re-applied. A second
-        call never turns capture on; asking to warns.
+        registered is still registered and not shut down, it is reused: any
+        ``capture_*`` option this call sets to ``False`` is turned off on it,
+        options not passed are left as they are, and ``replace_processors`` is
+        re-applied. A second call never turns capture on; asking to warns.
         ``noveum_trace.shutdown()`` stops and unregisters the processor only
         if the ``init()`` switch registered it; one you set up yourself keeps
         tracing after the next ``init()``.
@@ -738,7 +738,11 @@ def setup_openai_agents_tracing(
     with _setup_lock:
         # A second setup (init() switch plus a manual call) would record every span twice.
         existing = _registered_processor
-        if existing is not None and _still_registered(existing):
+        if (
+            existing is not None
+            and not existing._is_shutdown
+            and _still_registered(existing)
+        ):
             unknown = (
                 set(kwargs) - set(_CAPTURE_FLAGS) - {"client", "trace_name_prefix"}
             )

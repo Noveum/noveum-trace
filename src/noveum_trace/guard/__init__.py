@@ -24,6 +24,7 @@ from noveum_trace.guard.types import (
     Phase,
     PolicyContext,
     PolicyDeps,
+    PolicyMode,
 )
 
 
@@ -82,6 +83,7 @@ __all__ = [
     "Phase",
     "PolicyContext",
     "PolicyDeps",
+    "PolicyMode",
     # Runtime policy management
     "attach_policy",
     "detach_policy",

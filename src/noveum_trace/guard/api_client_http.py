@@ -11,6 +11,7 @@ from noveum_trace.guard.api_client import (
     ReservationResult,
 )
 from noveum_trace.guard.exceptions import GuardBackendUnavailable
+from noveum_trace.guard.types import PolicyMode
 
 _log = logging.getLogger(__name__)
 
@@ -369,10 +370,11 @@ class HttpGuardAPIClient(GuardAPIClient):
 def _normalize_policy(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Map a backend policy row to the flat, snake_case dict the poller expects.
 
-    Backend shape: ``{type: "COST_CAP", name, enabled, failClosed,
+    Backend shape: ``{type: "COST_CAP", name, enabled, mode, failClosed,
     config: {window, maxUsd, softUsd, action}}``. The poller wants a flat dict
     keyed by ``type`` (lowercase) plus constructor params (``max_usd`` …).
-    Returns None for disabled or unmappable rows so they are skipped.
+    Returns None for disabled or unmappable rows so they are skipped. Shadow and
+    Off rows are kept, so a mode change reaches a policy that is already running.
     """
     if not isinstance(raw, dict) or not raw.get("enabled", True):
         return None
@@ -384,6 +386,9 @@ def _normalize_policy(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
         "type": sdk_type,
         "name": raw.get("name", sdk_type),
         "fail_closed": raw.get("failClosed", True),
+        # Sent even when unset, so clearing the mode reaches a running policy.
+        # Named policy_mode because "mode" is CostCapPolicy's strict/non_strict.
+        "policy_mode": raw.get("mode") or PolicyMode.enforce.value,
     }
     # Carried through so a BLOCKED event can name the policy that blocked.
     if raw.get("policyId"):

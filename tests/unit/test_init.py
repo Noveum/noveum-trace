@@ -250,6 +250,33 @@ class TestInitIntegrationFlags:
         setup.assert_not_called()
         assert noveum_trace.is_initialized()
 
+    def test_non_string_option_key_warns_and_later_switches_still_run(self):
+        llama, agents = MagicMock(), MagicMock()
+        fakes = {
+            self.LLAMAINDEX: self._fake_module("setup_llamaindex_tracing", llama),
+            self.OPENAI_AGENTS: self._fake_agents(agents),
+        }
+        with patch.dict(sys.modules, fakes):
+            with pytest.warns(UserWarning, match="integrations.llamaindex"):
+                self._init(
+                    {
+                        "llamaindex": {"enabled": True, 1: "x"},
+                        "openai": {"enabled": True},
+                    }
+                )
+
+        llama.assert_not_called()
+        agents.assert_called_once_with()
+        assert noveum_trace.is_initialized()
+
+    def test_switch_enabled_as_the_string_false_calls_nothing(self):
+        setup = MagicMock()
+        fake = self._fake_module("setup_llamaindex_tracing", setup)
+        with patch.dict(sys.modules, {self.LLAMAINDEX: fake}):
+            self._init({"llamaindex": {"enabled": "false"}})
+
+        setup.assert_not_called()
+
     def test_disabled_or_absent_switch_calls_nothing(self):
         llama, agents = MagicMock(), MagicMock()
         fakes = {

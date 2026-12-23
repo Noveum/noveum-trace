@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 from typing import Any, Callable, Optional
@@ -8,11 +9,13 @@ from noveum_trace.guard.api_client import GuardAPIClient
 from noveum_trace.guard.decision import PolicyDecision
 from noveum_trace.guard.policies.base import AbstractPolicy
 from noveum_trace.guard.types import (
+    Action,
     ParsedRequest,
     ParsedResponse,
     Phase,
     PolicyContext,
     PolicyDeps,
+    PolicyMode,
 )
 
 _log = logging.getLogger(__name__)
@@ -24,6 +27,8 @@ class PolicyEngine:
     Invariants:
     - Pre-block → rollback every earlier policy via release().
     - Post → all post() hooks run before any block is surfaced.
+    - Only a policy in ``PolicyMode.enforce`` can stop a call. Shadow and Off
+      policies still run every hook, so their usage keeps being metered.
     """
 
     def __init__(
@@ -40,6 +45,9 @@ class PolicyEngine:
         # Fail closed by default when backend is unreachable; set True to keep
         # enforcing last-known policies instead (availability over strict enforcement).
         self._fail_open_on_backend_unavailable = fail_open_on_backend_unavailable
+        # (policy name, phase) of Shadow policies currently over their limit, so
+        # the warning is logged once per transition rather than on every call.
+        self._shadow_blocking: set[tuple[str, Phase]] = set()
 
     # Policy registration
 
@@ -87,12 +95,15 @@ class PolicyEngine:
         return self._backend_unavailable.is_set()
 
     def has_post_blocking_policies(self) -> bool:
-        """True when any attached policy can return a blocking post() decision.
+        """True when any enforced policy can return a blocking post() decision.
 
         Used by the transport to decide whether a streaming response must be
         buffered in full before any bytes reach the caller.
         """
-        return any(p.can_block_post for p in self.policies)
+        return any(
+            p.can_block_post and p.policy_mode == PolicyMode.enforce
+            for p in self.policies
+        )
 
     # Call lifecycle
 
@@ -131,7 +142,9 @@ class PolicyEngine:
         ran: list[tuple[AbstractPolicy, PolicyDecision]] = []
 
         for policy in self.policies:
-            decision = self._safe_invoke(policy, policy.pre, parsed, ctx, deps)
+            decision = self._apply_mode(
+                policy, self._safe_invoke(policy, policy.pre, parsed, ctx, deps)
+            )
             ran.append((policy, decision))
             if decision.is_blocking:
                 # Include the blocking policy itself: if it called reserve() before
@@ -162,6 +175,7 @@ class PolicyEngine:
             d = self._safe_invoke(
                 policy, policy.post, resp, ctx, pre_decision, deps, phase=Phase.post
             )
+            d = self._apply_mode(policy, d)
             if d.is_blocking and first_block is None:
                 first_block = d
 
@@ -187,6 +201,37 @@ class PolicyEngine:
                 pass
 
     # Internal
+
+    def _apply_mode(
+        self, policy: AbstractPolicy, decision: PolicyDecision
+    ) -> PolicyDecision:
+        """Turn a block verdict into an allow unless the policy is enforced.
+
+        The result keeps the original reason and state (post() and release() need
+        the state) and is ``flagged``. Not reported to the backend: its usage
+        endpoint only knows calls that ran or were blocked, and a BLOCKED event
+        would log and email a block that never happened.
+        """
+        mode = policy.policy_mode
+        if mode == PolicyMode.enforce:
+            return decision
+        key = (policy.name, decision.phase)
+        if not decision.is_blocking:
+            with self._lock:
+                self._shadow_blocking.discard(key)
+            return decision
+        if mode == PolicyMode.shadow:
+            with self._lock:
+                first = key not in self._shadow_blocking
+                self._shadow_blocking.add(key)
+            _log.log(
+                logging.WARNING if first else logging.DEBUG,
+                "NovaGuard policy %r is in Shadow mode and would have blocked "
+                "this call: %s",
+                policy.name,
+                decision.reason,
+            )
+        return dataclasses.replace(decision, action=Action.allow, flagged=True)
 
     def _report_blocked(
         self,

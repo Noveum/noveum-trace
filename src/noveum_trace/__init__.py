@@ -34,7 +34,7 @@ Example (LLM tracing with context managers):
 
 """
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 __author__ = "Noveum Team"
 __email__ = "engineering@noveum.ai"
 __license__ = "Apache-2.0"
@@ -173,7 +173,9 @@ def _integration_options(name: str, settings: dict[str, Any]) -> dict[str, Any]:
     # YAML/env values may be strings: "false" must not reach setup as truthy.
     options = {k: v for k, v in settings.items() if k != "enabled"}
     for key, value in options.items():
-        if key.startswith("capture_") or key == "replace_processors":
+        if isinstance(key, str) and (
+            key.startswith("capture_") or key == "replace_processors"
+        ):
             options[key] = _parse_config_bool(
                 value, field_name=f"integrations.{name}.{key}"
             )
