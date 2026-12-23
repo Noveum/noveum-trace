@@ -45,6 +45,22 @@ _MCP_FUNCTION_TOOL = object()
 _NOT_SET = object()
 
 
+def _job_room_name(job_ctx: Any) -> Optional[str]:
+    """The name of the job's room, known before the agent has connected to it.
+
+    ``ctx.room.name`` is empty until ``ctx.connect()``, which ``session.start()``
+    itself calls when the entrypoint did not, after the trace is created.
+    """
+    for room in (
+        getattr(getattr(job_ctx, "job", None), "room", None),
+        getattr(job_ctx, "room", None),
+    ):
+        name = getattr(room, "name", None)
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
 def _tool_list(tools: Any) -> list[Any]:
     return list(tools) if isinstance(tools, (list, tuple)) else []
 
@@ -211,9 +227,7 @@ class _LiveKitTracingManager:
                     job_ctx = get_job_context()
                     if job_ctx:
                         attributes["livekit.job.id"] = job_ctx.job.id
-                        attributes["livekit.room.name"] = (
-                            job_ctx.room.name if hasattr(job_ctx, "room") else None
-                        )
+                        attributes["livekit.room.name"] = _job_room_name(job_ctx)
                 except Exception as e:
                     logger.debug(
                         f"Failed to get job context for trace attributes: {e}",
