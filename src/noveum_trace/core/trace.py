@@ -229,6 +229,26 @@ class Trace:
                     self.metadata.custom_attributes[key] = value
         return self
 
+    def set_missing_metadata(self, **kwargs: Any) -> "Trace":
+        """
+        Set ``user_id`` / ``session_id`` / ``request_id`` where still unset.
+
+        The first value wins, so an id the caller set is never replaced by one an
+        integration derives. Values are stored as strings: the ingest API rejects
+        other types. ``None`` and empty strings are ignored.
+
+        Args:
+            **kwargs: Metadata fields to fill in
+
+        Returns:
+            Self for method chaining
+        """
+        for key, value in kwargs.items():
+            if value in (None, "") or getattr(self.metadata, key) is not None:
+                continue
+            self.set_metadata(**{key: str(value)})
+        return self
+
     def add_tag(self, key: str, value: str) -> "Trace":
         """
         Add a tag to the trace.

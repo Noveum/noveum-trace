@@ -8,7 +8,7 @@ async operations, and thread boundaries.
 import contextvars
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from noveum_trace.core.span import Span, SpanStatus
@@ -36,6 +36,9 @@ class TraceContext:
         if self.attributes is None:
             self.attributes = {}
 
+
+# Context attributes that identify the whole trace, not only its spans
+_TRACE_METADATA_KEYS = ("user_id", "session_id", "request_id")
 
 # Context variables for trace propagation
 _trace_context: contextvars.ContextVar[Optional[TraceContext]] = contextvars.ContextVar(
@@ -113,6 +116,33 @@ def set_current_context(context: TraceContext) -> None:
     _trace_context.set(context)
 
 
+def detach_current_context() -> None:
+    """
+    Give the running thread or task its own copy of the current context.
+
+    Copied contexts (asyncio tasks, executor calls) still share one mutable
+    ``TraceContext``, so setting the current trace in one is visible in the others.
+    Call this first when concurrent siblings must not see the change.
+    """
+    _trace_context.set(replace(get_current_context()))
+
+
+def apply_context_metadata(trace: Trace) -> None:
+    """
+    Copy ``user_id`` / ``session_id`` / ``request_id`` from the current context
+    attributes to the trace metadata, where the trace has none yet.
+
+    Args:
+        trace: Trace to update
+    """
+    attributes = get_current_context().attributes
+    if not isinstance(attributes, dict):
+        return
+    trace.set_missing_metadata(
+        **{key: attributes.get(key) for key in _TRACE_METADATA_KEYS}
+    )
+
+
 def set_context_attribute(key: str, value: Any) -> None:
     """
     Set an attribute in the current context.
@@ -148,6 +178,10 @@ def trace_context(
     """
     Context manager for setting trace context.
 
+    ``user_id``, ``session_id`` and ``request_id`` are also written to the metadata
+    of the current trace and of traces started inside the block, unless the trace
+    already has a value.
+
     Args:
         trace: Trace to set as current
         span: Span to set as current
@@ -175,6 +209,8 @@ def trace_context(
     token = _trace_context.set(new_context)
 
     try:
+        if new_context.trace is not None:
+            apply_context_metadata(new_context.trace)
         yield new_context
     finally:
         # Restore previous context

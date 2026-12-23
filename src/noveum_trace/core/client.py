@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 from noveum_trace.core.context import (
     ContextualSpan,
     ContextualTrace,
+    apply_context_metadata,
     get_current_span,
     get_current_trace,
     set_current_span,
@@ -207,6 +208,7 @@ class NoveumClient:
                 "noveum.sampling.decision": sampling_decision.value,
             }
         )
+        apply_context_metadata(trace)
 
         # Register the trace
         with self._lock:
