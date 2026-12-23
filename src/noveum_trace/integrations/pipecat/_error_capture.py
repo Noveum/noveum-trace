@@ -103,7 +103,9 @@ class _ErrorCaptureMixin(_PipecatObserverMixinBase):
             self._trace.attributes["pipecat_span_status_message"] = error_msg
             # D1: native trace status + error_count so native error filters work.
             # Pipecat emits several ErrorFrames per provider failure; dedupe by
-            # message so error_count reflects failures, not frames.
+            # message so the running count reflects failures, not frames.
+            # Trace.finish() then raises it to the number of failed spans if
+            # that is higher (one failure can mark the LLM, TTS and turn spans).
             self._trace.set_status(SpanStatus.ERROR, error_msg)
             if error_msg not in self._native_error_messages:
                 self._native_error_messages.add(error_msg)
