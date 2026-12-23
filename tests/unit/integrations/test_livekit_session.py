@@ -11,7 +11,8 @@ Tests the session tracing functionality in livekit_session.py:
 import asyncio
 from collections.abc import Generator
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Optional
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ from noveum_trace.utils.llm_utils import estimate_cost
 # Skip all tests if LiveKit is not available
 try:
     from noveum_trace.integrations.livekit.livekit_session import (
+        _job_room_name,
         _LiveKitTracingManager,
         setup_livekit_tracing,
     )
@@ -1767,6 +1769,24 @@ class TestTraceCreationEdgeCases:
                     assert call_args is not None
                 finally:
                     job_ctx_patch.__exit__(None, None, None)
+
+    @pytest.mark.parametrize(
+        ("job_room", "connected_room", "expected"),
+        [
+            ("room-from-job", "", "room-from-job"),
+            ("", "room-from-connection", "room-from-connection"),
+            ("", "", None),
+        ],
+    )
+    def test_job_room_name_is_known_before_connecting(
+        self, job_room: str, connected_room: str, expected: Optional[str]
+    ) -> None:
+        """The room name must not depend on ctx.connect() having run."""
+        job_ctx = SimpleNamespace(
+            job=SimpleNamespace(room=SimpleNamespace(name=job_room)),
+            room=SimpleNamespace(name=connected_room),
+        )
+        assert _job_room_name(job_ctx) == expected
 
     @pytest.mark.asyncio
     async def test_wrapped_start_with_instructions_via_private(

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.x] — Current (2026)
 
+### Unreleased
+
+- **LiveKit session traces always carry `livekit.room.name`.** It was read from `ctx.room`, which has no name until the agent connects, so an entrypoint that calls `session.start()` without calling `ctx.connect()` first recorded an empty name. It now comes from the job. NovaSynth uses the room name to match a test run to the tested agent's trace.
+
 ### 1.7.1
 
 - **NovaGuard follows a policy's Shadow and Off modes.** The SDK used to ignore the mode and enforce every enabled cost cap and rate limit, so a policy set to Shadow could block real calls. Now only Enforce (or no mode) blocks. A Shadow policy is still evaluated: the first call it would have blocked logs a warning (set `NOVEUM_LOG_LEVEL=WARNING` to see it; the SDK shows only errors by default), later ones log at debug level until it is back under its limit. Off never blocks and logs nothing. Usage is recorded in all three modes, and calls a Shadow policy would have blocked are not reported to Noveum as violations. A mode changed in Noveum reaches a running process at its next policy sync (about a minute). For policies created in code, set `policy.policy_mode = PolicyMode.shadow` (`from noveum_trace.guard import PolicyMode`). When NovaGuard cannot reach Noveum it still blocks every guarded call, whatever the modes, unless `guard_fail_open_on_backend_unavailable=True`.
