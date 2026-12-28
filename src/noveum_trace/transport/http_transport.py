@@ -7,6 +7,7 @@ including request formatting, authentication, and error handling.
 
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from enum import Enum
@@ -19,10 +20,15 @@ from uuid import UUID
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 from noveum_trace import __version__
-from noveum_trace.core.config import DEFAULT_DEV_TRACES_DIR, get_config
+from noveum_trace.core.config import (
+    DEFAULT_DEV_TRACES_DIR,
+    DEFAULT_MAX_RETRY_WAIT,
+    get_config,
+)
 
 if TYPE_CHECKING:
     from noveum_trace.core.config import Config
@@ -58,6 +64,9 @@ except ImportError:
     _MOCK_TYPES = ()
 
 logger = get_sdk_logger("transport.http_transport")
+
+# The longest wait Noveum's per-minute request limits ask for.
+RATE_LIMIT_WINDOW_SECONDS = 60
 
 _STACK_TRACE_KEYS = ("stacktrace", "stack_trace", "traceback")
 
@@ -140,6 +149,57 @@ def audio_file_type(metadata: Optional[dict[str, Any]]) -> tuple[str, str]:
     if content_type in AUDIO_CONTENT_TYPE_EXTENSIONS:
         return AUDIO_CONTENT_TYPE_EXTENSIONS[content_type], content_type
     return "wav", "audio/wav"
+
+
+class _BoundedRetry(Retry):
+    """``Retry`` that limits how long one request waits on ``Retry-After``.
+
+    urllib3 sleeps for whatever the server asks, before every retry. Noveum can
+    ask for hours (a rejected API key is locked out for up to a day), which
+    would block the sending thread and ``flush()`` for that long. When the next
+    wait would take the request past ``max_retry_wait`` seconds in total, no
+    retry is made and the caller gets the response as it is.
+    """
+
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT
+    waited: float = 0.0
+
+    def new(self, **kw: Any) -> "_BoundedRetry":
+        # urllib3 makes a new object for every attempt.
+        retry = super().new(**kw)
+        retry.max_retry_wait = self.max_retry_wait
+        retry.waited = self.waited
+        return retry
+
+    def increment(
+        self,
+        method: Optional[str] = None,
+        url: Optional[str] = None,
+        response: Any = None,
+        error: Optional[Exception] = None,
+        _pool: Any = None,
+        _stacktrace: Any = None,
+    ) -> "_BoundedRetry":
+        # Raises MaxRetryError itself when no attempts are left.
+        retry = super().increment(method, url, response, error, _pool, _stacktrace)
+        wait = self.get_retry_after(response) if response is not None else None
+        if not wait:
+            return retry
+        retry.waited = self.waited + wait
+        if retry.waited <= self.max_retry_wait:
+            return retry
+
+        waited = f" after already waiting {self.waited:.0f}s" if self.waited else ""
+        log_error_always(
+            logger,
+            f"Noveum API returned HTTP {response.status} and asked to wait "
+            f"{wait:.0f}s before retrying{waited}. Not retrying: this data is not "
+            f"delivered. The limit is {self.max_retry_wait:g}s per request "
+            "(transport_config['max_retry_wait'])",
+            url=url,
+        )
+        # With raise_on_status=False, urllib3 turns this into the response.
+        raise MaxRetryError(_pool, url or "", error)
 
 
 class HttpTransport:
@@ -285,6 +345,51 @@ class HttpTransport:
             return f"{response.text[:max_length]}... (truncated, total length: {len(response.text)} chars)"
 
         return response.text
+
+    def _rate_limit_error(
+        self, response: requests.Response, message: str, **context: Any
+    ) -> TransportError:
+        """
+        Log a 429 with the reason the server gave, and return the error to raise.
+
+        Noveum answers 429 for a per-minute limit, for a used up plan quota and
+        for an API key that was locked out after being rejected.
+
+        Args:
+            response: The 429 response
+            message: What was refused, for the log
+            **context: Additional context for logging (e.g., trace_count)
+        """
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        details = body.get("error") if isinstance(body, dict) else None
+        details = details if isinstance(details, dict) else {}
+        code, text = details.get("code"), details.get("message")
+        reason = ": ".join(
+            " ".join(part.split()) for part in (code, text) if isinstance(part, str)
+        )
+        reason = mask_secrets(reason)[:500]
+
+        # A lockout has the same code as a per-minute limit, but is longer.
+        retry_after = response.headers.get("Retry-After")
+        if (
+            code == "RATE_LIMIT_EXCEEDED"
+            and isinstance(retry_after, str)
+            and retry_after.isdecimal()
+            and int(retry_after) > RATE_LIMIT_WINDOW_SECONDS
+        ):
+            reason += (
+                f" (a {retry_after}s wait usually means requests with this API key "
+                "were rejected; check NOVEUM_API_KEY)"
+            )
+
+        suffix = f": {reason}" if reason else ""
+        log_error_always(
+            logger, f"{message}{suffix}", status=response.status_code, **context
+        )
+        return TransportError(f"Rate limit exceeded{suffix}")
 
     def _handle_ssl_error(
         self,
@@ -688,7 +793,7 @@ class HttpTransport:
                     logger.debug("🔒 Using system CA bundle (certifi not installed)")
 
         # Configure retries
-        retry_strategy = Retry(
+        retry_strategy = _BoundedRetry(
             total=self.config.transport.retry_attempts,
             backoff_factor=self.config.transport.retry_backoff,
             status_forcelist=[429, 500, 502, 503, 504],
@@ -697,6 +802,10 @@ class HttpTransport:
             # so higher-level handlers can inspect status_code and log properly.
             raise_on_status=False,
         )
+        retry_strategy.max_retry_wait = self.config.transport.max_retry_wait
+        # Newer urllib3 reports a longer Retry-After as 6 hours, so max_retry_wait
+        # would be checked against a wait the server never sent.
+        retry_strategy.retry_after_max = sys.maxsize
 
         adapter = HTTPAdapter(max_retries=retry_strategy)
         session.mount("http://", adapter)
@@ -706,6 +815,7 @@ class HttpTransport:
             logger.debug("🔄 HTTP session configured:")
             logger.debug(f"    retry_attempts: {self.config.transport.retry_attempts}")
             logger.debug(f"    retry_backoff: {self.config.transport.retry_backoff}")
+            logger.debug(f"    max_retry_wait: {self.config.transport.max_retry_wait}s")
             logger.debug(f"    ssl_verify: {ssl_verify}")
             logger.debug(f"    ca_bundle: {ca_bundle or 'default'}")
 
@@ -1077,13 +1187,11 @@ class HttpTransport:
                 )
                 raise TransportError("Access forbidden - check project permissions")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded/Quota exceeded (HTTP 429) from Noveum API",
-                    status=response.status_code,
                     url=url,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1285,14 +1393,12 @@ class HttpTransport:
                 )
                 raise TransportError("Access forbidden - check project permissions")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) from Noveum API",
-                    status=response.status_code,
                     url=url,
                     trace_count=len(traces),
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1417,14 +1523,12 @@ class HttpTransport:
             if response.status_code in [200, 201]:
                 logger.info(f"✅ Successfully sent audio {audio_uuid}")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) while uploading audio",
-                    status=response.status_code,
                     url=url,
                     audio_uuid=audio_uuid,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1537,14 +1641,12 @@ class HttpTransport:
             if 200 <= response.status_code < 300:
                 logger.info(f"✅ Successfully sent image {image_uuid}")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) while uploading image",
-                    status=response.status_code,
                     url=url,
                     image_uuid=image_uuid,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
