@@ -94,9 +94,6 @@ class TransportConfig:
     timeout: int = DEFAULT_TIMEOUT
     retry_attempts: int = DEFAULT_RETRY_ATTEMPTS
     retry_backoff: float = 1.0
-    # Most seconds one request may spend waiting on the server's Retry-After
-    # headers, over all its retries. A request that would wait longer fails.
-    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT
     batch_size: int = DEFAULT_BATCH_SIZE
     batch_timeout: float = DEFAULT_BATCH_TIMEOUT
     max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE
@@ -110,6 +107,9 @@ class TransportConfig:
     ca_bundle: Optional[str] = None
     # Opt-in for non-local http:// endpoints or ssl_verify=False
     allow_insecure_transport: bool = False
+    # Most seconds one request may spend waiting on the server's Retry-After
+    # headers, over all its retries. A request that would wait longer fails.
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT
 
 
 @dataclass

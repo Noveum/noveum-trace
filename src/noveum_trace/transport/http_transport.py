@@ -7,6 +7,7 @@ including request formatting, authentication, and error handling.
 
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from enum import Enum
@@ -755,6 +756,9 @@ class HttpTransport:
             raise_on_status=False,
         )
         retry_strategy.max_retry_wait = self.config.transport.max_retry_wait
+        # Newer urllib3 reports a longer Retry-After as 6 hours, so max_retry_wait
+        # would be checked against a wait the server never sent.
+        retry_strategy.retry_after_max = sys.maxsize
 
         adapter = HTTPAdapter(max_retries=retry_strategy)
         session.mount("http://", adapter)

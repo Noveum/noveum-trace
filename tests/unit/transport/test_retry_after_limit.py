@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from noveum_trace.core.config import Config
+from noveum_trace.core.config import Config, TransportConfig
 from noveum_trace.transport.http_transport import HttpTransport
 from noveum_trace.utils.exceptions import ConfigurationError, TransportError
 
@@ -167,6 +167,29 @@ def test_the_limit_can_be_changed(server, sleeps):
     assert sleeps == [60]
 
 
+def test_a_raised_limit_holds_for_every_retry(server, sleeps):
+    server.answers = [(429, "20"), (429, "20"), (200, None)]
+
+    send(make_transport(server, max_retry_wait=45))
+
+    assert sleeps == [20, 20]
+    assert server.request_count == 3
+
+
+@pytest.mark.parametrize("limit", [30, 21600])
+def test_a_wait_over_six_hours_is_checked_as_the_server_sent_it(server, sleeps, limit):
+    """urllib3 2.x caps Retry-After at 21600 seconds by default."""
+    server.answers = [(429, "86400")]
+
+    with patch("noveum_trace.transport.http_transport.log_error_always") as log:
+        with pytest.raises(TransportError):
+            send(make_transport(server, max_retry_wait=limit))
+
+    assert sleeps == []
+    assert server.request_count == 1
+    assert "asked to wait 86400s" in log.call_args_list[0].args[1]
+
+
 def test_zero_never_waits_on_retry_after(server, sleeps):
     server.answers = [(429, "1")]
 
@@ -183,3 +206,14 @@ def test_the_setting_is_exported_and_checked():
     for bad in (-1, float("nan")):
         with pytest.raises(ConfigurationError, match="max_retry_wait"):
             Config.from_dict({"api_key": "k", "transport": {"max_retry_wait": bad}})
+
+
+def test_positional_transport_arguments_keep_their_meaning():
+    transport = TransportConfig(
+        "https://example.com/api", 30, 3, 1.0, 50, 2.0, 1000, 8388608, True
+    )
+
+    assert transport.batch_size == 50
+    assert transport.max_request_bytes == 8388608
+    assert transport.compression is True
+    assert transport.max_retry_wait == 30
