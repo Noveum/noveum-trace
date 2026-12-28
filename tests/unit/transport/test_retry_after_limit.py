@@ -137,14 +137,14 @@ def test_a_used_up_quota_is_logged_as_that_and_not_as_a_bad_key(server, sleeps):
 
 
 def test_a_lockout_points_at_the_api_key(server, sleeps):
-    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "900")
+    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "61")
 
     assert "Too many requests." in logged
     assert "check NOVEUM_API_KEY" in logged
 
 
 def test_a_per_minute_limit_does_not_blame_the_api_key(server, sleeps):
-    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "50")
+    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "60")
 
     assert "Too many requests." in logged
     assert "NOVEUM_API_KEY" not in logged
