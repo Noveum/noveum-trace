@@ -221,6 +221,7 @@ noveum_trace.init(
         "batch_size": 50,
         "batch_timeout": 2.0,
         "retry_attempts": 3,
+        "max_retry_wait": 30,  # most seconds a request waits on Retry-After
         "timeout": 30,
         "max_request_bytes": 8 * 1024 * 1024  # larger traces are sent in chunks
     },

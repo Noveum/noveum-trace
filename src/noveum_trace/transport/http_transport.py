@@ -19,10 +19,15 @@ from uuid import UUID
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 from noveum_trace import __version__
-from noveum_trace.core.config import DEFAULT_DEV_TRACES_DIR, get_config
+from noveum_trace.core.config import (
+    DEFAULT_DEV_TRACES_DIR,
+    DEFAULT_MAX_RETRY_WAIT,
+    get_config,
+)
 
 if TYPE_CHECKING:
     from noveum_trace.core.config import Config
@@ -140,6 +145,58 @@ def audio_file_type(metadata: Optional[dict[str, Any]]) -> tuple[str, str]:
     if content_type in AUDIO_CONTENT_TYPE_EXTENSIONS:
         return AUDIO_CONTENT_TYPE_EXTENSIONS[content_type], content_type
     return "wav", "audio/wav"
+
+
+class _BoundedRetry(Retry):
+    """``Retry`` that limits how long one request waits on ``Retry-After``.
+
+    urllib3 sleeps for whatever the server asks, before every retry. Noveum can
+    ask for hours (a rejected API key is locked out for up to a day), which
+    would block the sending thread and ``flush()`` for that long. When the next
+    wait would take the request past ``max_retry_wait`` seconds in total, no
+    retry is made and the caller gets the response as it is.
+    """
+
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT
+    waited: float = 0.0
+
+    def new(self, **kw: Any) -> "_BoundedRetry":
+        # urllib3 makes a new object for every attempt.
+        retry = super().new(**kw)
+        retry.max_retry_wait = self.max_retry_wait
+        retry.waited = self.waited
+        return retry
+
+    def increment(
+        self,
+        method: Optional[str] = None,
+        url: Optional[str] = None,
+        response: Any = None,
+        error: Optional[Exception] = None,
+        _pool: Any = None,
+        _stacktrace: Any = None,
+    ) -> "_BoundedRetry":
+        # Raises MaxRetryError itself when no attempts are left.
+        retry = super().increment(method, url, response, error, _pool, _stacktrace)
+        wait = self.get_retry_after(response) if response is not None else None
+        if not wait:
+            return retry
+        retry.waited = self.waited + wait
+        if retry.waited <= self.max_retry_wait:
+            return retry
+
+        waited = f" after already waiting {self.waited:.0f}s" if self.waited else ""
+        log_error_always(
+            logger,
+            f"Noveum API returned HTTP {response.status} and asked to wait "
+            f"{wait:.0f}s before retrying{waited}. Not retrying: this data is not "
+            f"delivered. The limit is {self.max_retry_wait:g}s per request "
+            "(transport_config['max_retry_wait']). A wait of 15 minutes or more "
+            "usually means the API key was rejected; check NOVEUM_API_KEY",
+            url=url,
+        )
+        # With raise_on_status=False, urllib3 turns this into the response.
+        raise MaxRetryError(_pool, url or "", error)
 
 
 class HttpTransport:
@@ -688,7 +745,7 @@ class HttpTransport:
                     logger.debug("🔒 Using system CA bundle (certifi not installed)")
 
         # Configure retries
-        retry_strategy = Retry(
+        retry_strategy = _BoundedRetry(
             total=self.config.transport.retry_attempts,
             backoff_factor=self.config.transport.retry_backoff,
             status_forcelist=[429, 500, 502, 503, 504],
@@ -697,6 +754,7 @@ class HttpTransport:
             # so higher-level handlers can inspect status_code and log properly.
             raise_on_status=False,
         )
+        retry_strategy.max_retry_wait = self.config.transport.max_retry_wait
 
         adapter = HTTPAdapter(max_retries=retry_strategy)
         session.mount("http://", adapter)
@@ -706,6 +764,7 @@ class HttpTransport:
             logger.debug("🔄 HTTP session configured:")
             logger.debug(f"    retry_attempts: {self.config.transport.retry_attempts}")
             logger.debug(f"    retry_backoff: {self.config.transport.retry_backoff}")
+            logger.debug(f"    max_retry_wait: {self.config.transport.max_retry_wait}s")
             logger.debug(f"    ssl_verify: {ssl_verify}")
             logger.debug(f"    ca_bundle: {ca_bundle or 'default'}")
 

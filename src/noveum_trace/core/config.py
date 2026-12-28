@@ -61,6 +61,7 @@ def _parse_config_bool(value: Any, *, field_name: str) -> bool:
 DEFAULT_ENDPOINT = "https://api.noveum.ai/api"
 DEFAULT_TIMEOUT = 30
 DEFAULT_RETRY_ATTEMPTS = 3
+DEFAULT_MAX_RETRY_WAIT = 30.0
 DEFAULT_BATCH_SIZE = 100
 DEFAULT_BATCH_TIMEOUT = 5.0
 DEFAULT_MAX_QUEUE_SIZE = 1000
@@ -93,6 +94,9 @@ class TransportConfig:
     timeout: int = DEFAULT_TIMEOUT
     retry_attempts: int = DEFAULT_RETRY_ATTEMPTS
     retry_backoff: float = 1.0
+    # Most seconds one request may spend waiting on the server's Retry-After
+    # headers, over all its retries. A request that would wait longer fails.
+    max_retry_wait: float = DEFAULT_MAX_RETRY_WAIT
     batch_size: int = DEFAULT_BATCH_SIZE
     batch_timeout: float = DEFAULT_BATCH_TIMEOUT
     max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE
@@ -260,6 +264,13 @@ class Config:
                 f"Invalid timeout: {self.transport.timeout}. Must be greater than 0."
             )
 
+        # Written so that NaN is refused too.
+        if not self.transport.max_retry_wait >= 0:
+            raise ConfigurationError(
+                f"Invalid max_retry_wait: {self.transport.max_retry_wait}. "
+                "Must be 0 or greater."
+            )
+
         if self.transport.max_request_bytes < 64 * 1024:
             raise ConfigurationError(
                 f"Invalid max_request_bytes: {self.transport.max_request_bytes}. "
@@ -387,6 +398,7 @@ class Config:
                 "timeout": self.transport.timeout,
                 "retry_attempts": self.transport.retry_attempts,
                 "retry_backoff": self.transport.retry_backoff,
+                "max_retry_wait": self.transport.max_retry_wait,
                 "batch_size": self.transport.batch_size,
                 "batch_timeout": self.transport.batch_timeout,
                 "max_request_bytes": self.transport.max_request_bytes,
@@ -482,6 +494,9 @@ class Config:
                         "retry_attempts", DEFAULT_RETRY_ATTEMPTS
                     ),
                     retry_backoff=transport_data.get("retry_backoff", 1.0),
+                    max_retry_wait=transport_data.get(
+                        "max_retry_wait", DEFAULT_MAX_RETRY_WAIT
+                    ),
                     batch_size=transport_data.get("batch_size", DEFAULT_BATCH_SIZE),
                     batch_timeout=transport_data.get(
                         "batch_timeout", DEFAULT_BATCH_TIMEOUT
