@@ -61,7 +61,9 @@ def _parse_config_bool(value: Any, *, field_name: str) -> bool:
 DEFAULT_ENDPOINT = "https://api.noveum.ai/api"
 DEFAULT_TIMEOUT = 30
 DEFAULT_RETRY_ATTEMPTS = 3
-DEFAULT_MAX_RETRY_WAIT = 30.0
+# Noveum's request limits reset every 60 seconds, so a valid key that goes over
+# one is told to wait up to 60. A shorter default would drop that data.
+DEFAULT_MAX_RETRY_WAIT = 60.0
 DEFAULT_BATCH_SIZE = 100
 DEFAULT_BATCH_TIMEOUT = 5.0
 DEFAULT_MAX_QUEUE_SIZE = 1000

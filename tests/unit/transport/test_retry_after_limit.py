@@ -4,6 +4,7 @@ These run the real requests/urllib3 stack against a local server, because the
 waiting happens inside urllib3. Its sleep is replaced, so nothing really waits.
 """
 
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,15 +32,16 @@ def server():
             self.send_response(status)
             if retry_after is not None:
                 self.send_header("Retry-After", retry_after)
-            self.send_header("Content-Length", "2")
+            self.send_header("Content-Length", str(len(self.server.body)))
             self.end_headers()
-            self.wfile.write(b"{}")
+            self.wfile.write(self.server.body)
 
         def log_message(self, *args):
             pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     httpd.answers = []
+    httpd.body = b"{}"
     httpd.request_count = 0
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield httpd
@@ -100,24 +102,72 @@ def test_a_short_retry_after_is_still_honoured(server, sleeps):
     assert server.request_count == 2
 
 
+@pytest.mark.parametrize("seconds_left", [1, 31, 45, 60])
+def test_a_per_minute_limit_is_waited_out_and_the_data_sent(
+    server, sleeps, seconds_left
+):
+    """Noveum's request limits reset every 60 seconds."""
+    server.answers = [(429, str(seconds_left)), (200, None)]
+
+    send(make_transport(server))
+
+    assert sleeps == [seconds_left]
+    assert server.request_count == 2
+
+
+def refuse_with(server, code: str, message: str, retry_after: str) -> str:
+    """Send a trace that is refused, and return everything that was logged."""
+    server.answers = [(429, retry_after)]
+    server.body = json.dumps({"error": {"code": code, "message": message}}).encode()
+    with patch("noveum_trace.transport.http_transport.log_error_always") as log:
+        with pytest.raises(TransportError, match="Rate limit exceeded") as error:
+            send(make_transport(server))
+    assert code in str(error.value)
+    return "\n".join(call.args[1] for call in log.call_args_list)
+
+
+def test_a_used_up_quota_is_logged_as_that_and_not_as_a_bad_key(server, sleeps):
+    message = "You have used 1,000 of 1,000 spans for this billing period."
+
+    logged = refuse_with(server, "SPAN_QUOTA_EXCEEDED", message, "1209600")
+
+    assert f"SPAN_QUOTA_EXCEEDED: {message}" in logged
+    assert "API key" not in logged
+    assert "NOVEUM_API_KEY" not in logged
+
+
+def test_a_lockout_points_at_the_api_key(server, sleeps):
+    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "900")
+
+    assert "Too many requests." in logged
+    assert "check NOVEUM_API_KEY" in logged
+
+
+def test_a_per_minute_limit_does_not_blame_the_api_key(server, sleeps):
+    logged = refuse_with(server, "RATE_LIMIT_EXCEEDED", "Too many requests.", "50")
+
+    assert "Too many requests." in logged
+    assert "NOVEUM_API_KEY" not in logged
+
+
 def test_the_limit_covers_all_retries_of_a_request_together(server, sleeps):
-    server.answers = [(429, "20")]
+    server.answers = [(429, "40")]
 
     with pytest.raises(TransportError, match="Rate limit exceeded"):
         send(make_transport(server))
 
-    assert sleeps == [20]
+    assert sleeps == [40]
     assert server.request_count == 2
 
 
 def test_each_request_gets_the_whole_limit(server, sleeps):
-    server.answers = [(429, "20"), (200, None), (429, "20"), (200, None)]
+    server.answers = [(429, "40"), (200, None), (429, "40"), (200, None)]
     transport = make_transport(server)
 
     send(transport)
     send(transport)
 
-    assert sleeps == [20, 20]
+    assert sleeps == [40, 40]
 
 
 def test_a_503_with_a_long_retry_after_is_limited_too(server, sleeps):
@@ -160,23 +210,23 @@ def test_uploads_are_limited_too(server, sleeps, upload):
 
 
 def test_the_limit_can_be_changed(server, sleeps):
-    server.answers = [(429, "60"), (200, None)]
+    server.answers = [(429, "80"), (200, None)]
 
     send(make_transport(server, max_retry_wait=90))
 
-    assert sleeps == [60]
+    assert sleeps == [80]
 
 
 def test_a_raised_limit_holds_for_every_retry(server, sleeps):
-    server.answers = [(429, "20"), (429, "20"), (200, None)]
+    server.answers = [(429, "50"), (429, "50"), (200, None)]
 
-    send(make_transport(server, max_retry_wait=45))
+    send(make_transport(server, max_retry_wait=110))
 
-    assert sleeps == [20, 20]
+    assert sleeps == [50, 50]
     assert server.request_count == 3
 
 
-@pytest.mark.parametrize("limit", [30, 21600])
+@pytest.mark.parametrize("limit", [60, 21600])
 def test_a_wait_over_six_hours_is_checked_as_the_server_sent_it(server, sleeps, limit):
     """urllib3 2.x caps Retry-After at 21600 seconds by default."""
     server.answers = [(429, "86400")]
@@ -201,7 +251,7 @@ def test_zero_never_waits_on_retry_after(server, sleeps):
 
 def test_the_setting_is_exported_and_checked():
     config = Config.create(api_key="k", project="p")
-    assert config.to_dict()["transport"]["max_retry_wait"] == 30
+    assert config.to_dict()["transport"]["max_retry_wait"] == 60
 
     for bad in (-1, float("nan")):
         with pytest.raises(ConfigurationError, match="max_retry_wait"):
@@ -216,4 +266,4 @@ def test_positional_transport_arguments_keep_their_meaning():
     assert transport.batch_size == 50
     assert transport.max_request_bytes == 8388608
     assert transport.compression is True
-    assert transport.max_retry_wait == 30
+    assert transport.max_retry_wait == 60

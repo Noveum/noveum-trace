@@ -65,6 +65,9 @@ except ImportError:
 
 logger = get_sdk_logger("transport.http_transport")
 
+# The longest wait Noveum's per-minute request limits ask for.
+RATE_LIMIT_WINDOW_SECONDS = 60
+
 _STACK_TRACE_KEYS = ("stacktrace", "stack_trace", "traceback")
 
 
@@ -192,8 +195,7 @@ class _BoundedRetry(Retry):
             f"Noveum API returned HTTP {response.status} and asked to wait "
             f"{wait:.0f}s before retrying{waited}. Not retrying: this data is not "
             f"delivered. The limit is {self.max_retry_wait:g}s per request "
-            "(transport_config['max_retry_wait']). A wait of 15 minutes or more "
-            "usually means the API key was rejected; check NOVEUM_API_KEY",
+            "(transport_config['max_retry_wait'])",
             url=url,
         )
         # With raise_on_status=False, urllib3 turns this into the response.
@@ -343,6 +345,51 @@ class HttpTransport:
             return f"{response.text[:max_length]}... (truncated, total length: {len(response.text)} chars)"
 
         return response.text
+
+    def _rate_limit_error(
+        self, response: requests.Response, message: str, **context: Any
+    ) -> TransportError:
+        """
+        Log a 429 with the reason the server gave, and return the error to raise.
+
+        Noveum answers 429 for a per-minute limit, for a used up plan quota and
+        for an API key that was locked out after being rejected.
+
+        Args:
+            response: The 429 response
+            message: What was refused, for the log
+            **context: Additional context for logging (e.g., trace_count)
+        """
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        details = body.get("error") if isinstance(body, dict) else None
+        details = details if isinstance(details, dict) else {}
+        code, text = details.get("code"), details.get("message")
+        reason = ": ".join(
+            " ".join(part.split()) for part in (code, text) if isinstance(part, str)
+        )
+        reason = mask_secrets(reason)[:500]
+
+        # A lockout has the same code as a per-minute limit, but is longer.
+        retry_after = response.headers.get("Retry-After")
+        if (
+            code == "RATE_LIMIT_EXCEEDED"
+            and isinstance(retry_after, str)
+            and retry_after.isdecimal()
+            and int(retry_after) > RATE_LIMIT_WINDOW_SECONDS
+        ):
+            reason += (
+                f" (a {retry_after}s wait usually means requests with this API key "
+                "were rejected; check NOVEUM_API_KEY)"
+            )
+
+        suffix = f": {reason}" if reason else ""
+        log_error_always(
+            logger, f"{message}{suffix}", status=response.status_code, **context
+        )
+        return TransportError(f"Rate limit exceeded{suffix}")
 
     def _handle_ssl_error(
         self,
@@ -1140,13 +1187,11 @@ class HttpTransport:
                 )
                 raise TransportError("Access forbidden - check project permissions")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded/Quota exceeded (HTTP 429) from Noveum API",
-                    status=response.status_code,
                     url=url,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1348,14 +1393,12 @@ class HttpTransport:
                 )
                 raise TransportError("Access forbidden - check project permissions")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) from Noveum API",
-                    status=response.status_code,
                     url=url,
                     trace_count=len(traces),
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1480,14 +1523,12 @@ class HttpTransport:
             if response.status_code in [200, 201]:
                 logger.info(f"✅ Successfully sent audio {audio_uuid}")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) while uploading audio",
-                    status=response.status_code,
                     url=url,
                     audio_uuid=audio_uuid,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
@@ -1600,14 +1641,12 @@ class HttpTransport:
             if 200 <= response.status_code < 300:
                 logger.info(f"✅ Successfully sent image {image_uuid}")
             elif response.status_code == 429:
-                log_error_always(
-                    logger,
+                raise self._rate_limit_error(
+                    response,
                     "Rate limit exceeded (HTTP 429) while uploading image",
-                    status=response.status_code,
                     url=url,
                     image_uuid=image_uuid,
                 )
-                raise TransportError("Rate limit exceeded")
             else:
                 log_error_always(
                     logger,
