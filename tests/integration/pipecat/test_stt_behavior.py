@@ -80,6 +80,56 @@ async def test_stt2_typed_input_uses_last_turn(ff, real_trace_with_turn) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "vad_in_gap, final_in_gap, expected_turn",
+    [
+        pytest.param(True, False, 2, id="new-utterance-before-turn-opens"),
+        pytest.param(True, True, 1, id="late-final-before-turn-opens"),
+        pytest.param(False, False, 1, id="utterance-started-in-first-turn"),
+    ],
+)
+async def test_vad_parent_across_external_turns(
+    ff, _direction, vad_in_gap, final_in_gap, expected_turn
+):
+    from noveum_trace.core.trace import Trace
+
+    obs = _make_obs()
+    obs._trace = Trace(name="pipecat.conversation")
+    obs._using_external_turn_tracking = True
+    obs._vad_present = True
+    await obs._handle_turn_started(1)
+    first = obs._current_turn_span
+    if vad_in_gap:
+        await obs._handle_turn_ended(1)
+
+    await obs._handle_vad_stt_start(
+        _data(ff.VADUserStartedSpeakingFrame(), direction=_direction.UPSTREAM)
+    )
+    stt = obs._active_stt_span
+    assert stt.parent_span_id == first.span_id
+    if not vad_in_gap:
+        await obs._handle_turn_ended(1)
+
+    final = ff.TranscriptionFrame(text="blue", user_id="u", timestamp="ts")
+    if final_in_gap:
+        await obs._handle_transcription(_data(final))
+    await obs._handle_turn_started(2)
+    second = obs._current_turn_span
+    expected = second if expected_turn == 2 else first
+    assert stt.parent_span_id == expected.span_id
+    if not final_in_gap:
+        await obs._handle_transcription(_data(final))
+    await obs._handle_turn_ended(2)
+
+    assert _stt_spans(obs._trace) == [stt]
+    assert stt.is_finished()
+    assert stt.attributes["stt.text"] == "blue"
+    assert stt.parent_span_id == expected.span_id
+    if expected_turn == 2:
+        assert second.attributes["turn.user_input"] == "blue"
+
+
+@pytest.mark.asyncio
 async def test_stt2_typed_input_pins_input_type_and_status(ff) -> None:
     # Guards: real stt.input_type/is_final/status values on the typed-text point span.
     from noveum_trace.core.trace import Trace

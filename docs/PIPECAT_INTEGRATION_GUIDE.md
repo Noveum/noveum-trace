@@ -160,7 +160,10 @@ Trace: pipecat.conversation
 If an STT, LLM, or TTS span starts after a turn ends and before the next
 one begins, the observer attaches it to the most recently completed turn.
 For example, a late final transcript stays under the turn that just ended.
-Before the first turn, spans without a parent appear at the trace root.
+If voice activity detection starts an STT span in that gap and the next
+turn opens before the final transcript arrives, the observer moves that
+span to the new turn. An STT span started inside a turn keeps its original
+parent. Before the first turn, spans without a parent appear at the trace root.
 
 ## Configuration Options
 

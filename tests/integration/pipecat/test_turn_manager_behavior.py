@@ -377,7 +377,7 @@ async def test_mute_events_carry_exact_names() -> None:
 # TM-13 — use the most recent turn without reopening it
 # --------------------------------------------------------------------------- #
 @pytest.mark.asyncio
-async def test_child_span_uses_current_then_most_recently_ended_turn() -> None:
+async def test_child_span_prefers_current_turn_over_previous_turn() -> None:
     obs = _obs_with_trace()
     await obs._start_new_turn()
     await obs._end_current_turn()
@@ -386,6 +386,14 @@ async def test_child_span_uses_current_then_most_recently_ended_turn() -> None:
     assert turn.parent_span_id is None
     assert obs._create_child_span(SPAN_STT).parent_span_id == turn.span_id
 
+
+@pytest.mark.asyncio
+async def test_child_span_uses_most_recently_ended_turn() -> None:
+    obs = _obs_with_trace()
+    await obs._start_new_turn()
+    await obs._end_current_turn()
+    await obs._start_new_turn()
+    turn = obs._current_turn_span
     await obs._end_current_turn()
     child = obs._create_child_span(SPAN_STT, parent_span=obs._current_turn_span)
     assert child.name == SPAN_STT

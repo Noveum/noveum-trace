@@ -405,6 +405,7 @@ class NoveumTraceObserver(
         self._vad_present: bool = False
         # long-lived STT span (open from VADUserStartedSpeaking → TranscriptionFrame)
         self._active_stt_span: Any = None
+        self._stt_parent_is_fallback = False
         # Source processor that first sent UserAudioRawFrame; used to filter
         # re-emitted frames from downstream processors (same logic as TTS).
         self._stt_source_processor: Any = None
@@ -1675,6 +1676,7 @@ class NoveumTraceObserver(
             )
             self._active_stt_span.finish()
         self._active_stt_span = None
+        self._stt_parent_is_fallback = False
         self._stt_source_processor = None
         self._stt_metric_processor = None
         self._stt_start_frame_id = None

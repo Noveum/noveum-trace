@@ -87,6 +87,7 @@ class _PipecatObserverState:
 
     _vad_present: bool
     _active_stt_span: Any
+    _stt_parent_is_fallback: bool
     _stt_source_processor: Any
     _vad_speech_start_time: Optional[float]
     _stt_interim_results: list[dict[str, Any]]

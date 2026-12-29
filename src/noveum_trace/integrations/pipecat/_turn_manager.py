@@ -394,6 +394,12 @@ class _TurnManagerMixin(_PipecatObserverMixinBase):
             attributes={"turn.number": self._current_turn_number},
         )
 
+        # VAD can precede the external turn-start callback. Only move a span
+        # that borrowed the last turn and is still waiting for its transcript.
+        if self._stt_parent_is_fallback and self._active_stt_span is not None:
+            self._active_stt_span.parent_span_id = self._current_turn_span.span_id
+            self._stt_parent_is_fallback = False
+
         # Flush any buffered EOU metrics onto the new turn span
         if self._pending_turn_eou_metrics:
             eou_attrs = {
