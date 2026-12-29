@@ -381,9 +381,10 @@ class _LLMHandlersMixin(_PipecatObserverMixinBase):
                 terminal_status="cancelled",
             )
 
+        parent_span = self._turn_parent_span
         span = self._create_child_span(
             SPAN_LLM,
-            parent_span=self._current_turn_span,
+            parent_span=parent_span,
             attributes=attributes,
         )
         if span is None:
@@ -394,7 +395,7 @@ class _LLMHandlersMixin(_PipecatObserverMixinBase):
             operation = self._llm_operations.start(
                 source,
                 span=span,
-                parent_span=self._current_turn_span,
+                parent_span=parent_span,
                 processor_name=record.name if record else type(source).__name__,
                 provider=provider,
                 model=attributes.get("llm.model"),

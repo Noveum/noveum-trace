@@ -157,6 +157,11 @@ Trace: pipecat.conversation
     conversation.total_cost: 0.0021
 ```
 
+If an STT, LLM, or TTS span starts after a turn ends and before the next
+one begins, the observer attaches it to the most recently completed turn.
+For example, a late final transcript stays under the turn that just ended.
+Before the first turn, spans without a parent appear at the trace root.
+
 ## Configuration Options
 
 All options are passed to the `NoveumPipecatTracer` constructor:

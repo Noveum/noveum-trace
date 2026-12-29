@@ -209,15 +209,15 @@ class NoveumCustomSpanProcessor(SpanProcessor):
         Resolution order:
         1. If the OTEL span has a parent whose span_id is already in ``_map``,
            use that Noveum span (preserves nested OTEL hierarchies).
-        2. Fall back to the active ``_current_turn_span`` so all custom spans
-           are nested under the current pipecat.turn.
+        2. Use the active turn, or the last completed turn between turns.
+           Before the first turn, leave the span at the trace root.
         """
         parent_ctx = span.parent if span.parent is not None else None
         if parent_ctx is not None:
             pctx_id = getattr(parent_ctx, "span_id", None)
             if pctx_id is not None and pctx_id in self._map:
                 return self._map[pctx_id]
-        return self._obs._current_turn_span
+        return self._obs._turn_parent_span
 
 
 # ---------------------------------------------------------------------------

@@ -21,6 +21,10 @@ You emit **plain OpenTelemetry spans** from anywhere in your code; the tracer
 captures them and nests them under the active `pipecat.turn`. Your business logic
 needs **no `noveum_trace` import** — it only depends on OpenTelemetry.
 
+Nested OpenTelemetry spans keep their captured parent. A span without a
+captured parent uses the active turn, or the most recently completed turn
+between turns. Before the first turn, it appears at the trace root.
+
 ### Installation
 
 OTEL-span capture uses an OTEL `SpanProcessor`, so install the `pipecat-otel`

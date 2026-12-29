@@ -284,6 +284,7 @@ class NoveumTraceObserver(
 
         # Turn state
         self._current_turn_span: Any = None
+        self._last_turn_span: Any = None
         self._current_turn_number: int = 0
         self._turn_start_time: Optional[float] = None
         # MetricsFrame with TurnMetricsData can arrive before _current_turn_span exists;
@@ -1404,6 +1405,11 @@ class NoveumTraceObserver(
     # Span creation helper                                                    #
     # ---------------------------------------------------------------------- #
 
+    @property
+    def _turn_parent_span(self) -> Any:
+        """Use the last turn for late spans without reopening it for events or metrics."""
+        return self._current_turn_span or self._last_turn_span
+
     def _create_child_span(
         self,
         name: str,
@@ -1414,11 +1420,13 @@ class NoveumTraceObserver(
         Create a span under the conversation trace.
 
         Uses ``trace.create_span()`` directly to avoid context-stack side effects.
-        ``parent_span_id`` defaults to the current turn span.
+        Without an explicit parent, use the active turn or the last completed turn.
         """
         if self._trace is None:
             return None
         try:
+            if parent_span is None:
+                parent_span = self._turn_parent_span
             parent_id = parent_span.span_id if parent_span is not None else None
             return self._trace.create_span(
                 name=name,
@@ -1789,6 +1797,7 @@ class NoveumTraceObserver(
 
         trace = self._trace
         self._trace = None
+        self._last_turn_span = None
 
         try:
             client = self._get_client()

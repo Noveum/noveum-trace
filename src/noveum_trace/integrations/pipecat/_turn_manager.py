@@ -436,6 +436,7 @@ class _TurnManagerMixin(_PipecatObserverMixinBase):
         span = self._current_turn_span
         if span is None:
             return
+        self._last_turn_span = span
         self._current_turn_span = None
 
         # The audio buffer and STT span are owned exclusively by the STT handlers

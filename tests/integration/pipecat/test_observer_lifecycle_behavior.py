@@ -134,11 +134,9 @@ async def test_on_push_frame_dedups_falsy_frame_id_zero() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# OBS-4 — _create_child_span(None) yields a trace-root span (orphan mechanism)  #
+# OBS-4 — before the first turn only an explicit parent is available
 # --------------------------------------------------------------------------- #
-def test_create_child_span_none_parent_is_root_real_parent_is_child() -> None:
-    # Guards: the None->root mechanism underlying orphan Issues 1 & 2 (without
-    # asserting the unimplemented fix).
+def test_create_child_span_before_first_turn_respects_explicit_parent() -> None:
     obs = NoveumTraceObserver(record_audio=False)
     trace = Trace(name="pipecat.conversation")
     obs._trace = trace
