@@ -213,52 +213,28 @@ def test_on_end_unknown_span_id_is_noop(real_trace_with_turn: Any) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# CS-6 — custom span emitted while _current_turn_span is None folds at root    #
+# CS-6 — a mapped OTEL parent takes precedence over the last turn
 # --------------------------------------------------------------------------- #
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue 1/2 orphan family: a custom span emitted between turns "
-    "(_current_turn_span is None) parents at trace root; it SHOULD fall back "
-    "to the last turn. Flips to xpass when the _resolve_parent _last_turn_span "
-    "fallback lands — see PIPECAT_SPAN_HIERARCHY_ISSUES.md.",
-)
-def test_custom_span_between_turns_should_fall_back_to_a_turn(
+@pytest.mark.asyncio
+async def test_custom_span_between_turns_uses_last_turn(
     real_trace_with_turn: Any,
 ) -> None:
-    # Guards: the documented orphan edge for custom spans — desired behavior is
-    # that the span is parented (not a trace-root orphan). Currently orphaned.
     trace, turn = real_trace_with_turn
     obs = _observer()
-    obs._trace = trace
-    obs._current_turn_span = None  # between-turns gap
+    obs._trace, obs._current_turn_span = trace, turn
     _register(obs)
+    await obs._end_current_turn()
 
     tr = _tracer()
-    with tr.start_as_current_span("between_turns_op"):
-        pass
+    with tr.start_as_current_span("between_turns_op") as span:
+        span.set_attribute("phase", "teardown")
+        with tr.start_as_current_span("nested_op"):
+            pass
 
     nov = next(s for s in trace.spans if s.name == "between_turns_op")
-    # DESIRED: parented under a turn. Currently None (orphan) → xfail now.
-    assert nov.parent_span_id is not None
-
-
-def test_custom_span_between_turns_is_still_captured(
-    real_trace_with_turn: Any,
-) -> None:
-    # Guards (non-xfail companion to CS-6): even with no active turn the custom
-    # span is still created, named, attribute-captured and finished. Asserts the
-    # genuinely-correct current facts WITHOUT touching parenting.
-    trace, turn = real_trace_with_turn
-    obs = _observer()
-    obs._trace = trace
-    obs._current_turn_span = None
-    _register(obs)
-
-    tr = _tracer()
-    with tr.start_as_current_span("between_turns_op2") as span:
-        span.set_attribute("phase", "teardown")
-
-    nov = next(s for s in trace.spans if s.name == "between_turns_op2")
+    nested = next(s for s in trace.spans if s.name == "nested_op")
+    assert nov.parent_span_id == turn.span_id
+    assert nested.parent_span_id == nov.span_id
     assert nov.attributes.get("phase") == "teardown"
     assert nov.is_finished()
 

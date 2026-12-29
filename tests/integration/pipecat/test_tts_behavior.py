@@ -326,15 +326,13 @@ async def test_tts_interruption_preserves_partial_text_and_is_idempotent(
 
 
 # --------------------------------------------------------------------------- #
-# TTS-2 — no current turn: span is created and named, but orphaned (Issue 2)
+# TTS-2 — teardown speech can arrive after the turn has ended
 # --------------------------------------------------------------------------- #
-async def test_tts_started_no_turn_still_creates_named_span(ff, real_trace_with_turn):
-    # Guards: a teardown/post-turn TTS still produces a named pipecat.tts span
-    # (the orphan-parenting itself is the XFAIL below).
-    trace, _turn = real_trace_with_turn
+async def test_tts_started_after_turn_end_uses_last_turn(ff, real_trace_with_turn):
+    trace, turn = real_trace_with_turn
     obs = _make_obs()
-    obs._trace = trace
-    obs._current_turn_span = None  # post-turn / end_call teardown TTS
+    obs._trace, obs._current_turn_span = trace, turn
+    await obs._end_current_turn()
 
     await obs._handle_tts_started(
         types.SimpleNamespace(
@@ -345,33 +343,9 @@ async def test_tts_started_no_turn_still_creates_named_span(ff, real_trace_with_
     span = obs._active_tts_span
     assert span in trace.spans
     assert span.name == "pipecat.tts"
-    # No teardown/context tagging exists today (no fallback handling).
+    assert span.parent_span_id == turn.span_id
     assert "tts.context" not in span.attributes
     assert "session_teardown" not in span.attributes
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue 2 orphan: TTS span created with no open turn parents to trace "
-    "root (parent_span_id is None); flips to xpass when the _last_turn_span "
-    "fallback lands — see PIPECAT_SPAN_HIERARCHY_ISSUES.md",
-)
-async def test_tts_started_no_turn_should_be_parented(ff, real_trace_with_turn):
-    # Guards: the documented orphan — TTS started with no current turn SHOULD
-    # still be parented under the last turn; currently it is a trace-root orphan.
-    trace, _turn = real_trace_with_turn
-    obs = _make_obs()
-    obs._trace = trace
-    obs._current_turn_span = None
-
-    await obs._handle_tts_started(
-        types.SimpleNamespace(
-            frame=ff.TTSStartedFrame(), source=_source(has_settings=False)
-        )
-    )
-
-    span = obs._active_tts_span
-    assert span.parent_span_id is not None  # SHOULD be under a turn; currently None
 
 
 # --------------------------------------------------------------------------- #

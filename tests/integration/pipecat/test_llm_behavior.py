@@ -618,37 +618,24 @@ async def test_metrics_token_usage_and_cost_pinned() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# LLM-10 — orphan LLM span under external tracking + no open turn (XFAIL)       #
+# LLM-10 — external tracking leaves turn boundaries to the tracker
 # --------------------------------------------------------------------------- #
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue 1 (PIPECAT_SPAN_HIERARCHY_ISSUES.md): under external turn tracking "
-    "with no open turn, the pipecat.llm span is orphaned (parent_span_id is None); it "
-    "SHOULD attach to the last turn — flips to xpass when the _last_turn_span fallback lands.",
-)
 @pytest.mark.asyncio
-async def test_llm_span_orphaned_under_external_tracking_xfail() -> None:
-    # Guards: the LLM face of the orphan-parenting bug (Issue 1).
-    from noveum_trace.core.trace import Trace
-    from noveum_trace.integrations.pipecat.pipecat_observer import NoveumTraceObserver
-
-    trace = Trace(name="pipecat.conversation")
-    obs = NoveumTraceObserver(capture_text=True, capture_function_calls=True)
-    obs._trace = trace
-    obs._using_external_turn_tracking = True
-    obs._current_turn_span = None
+async def test_llm_between_external_turns_uses_last_turn() -> None:
+    obs, _, turn = _new_obs()
+    await obs._end_current_turn()
+    source = types.SimpleNamespace(_settings=None)
 
     await obs._handle_llm_response_start(
-        _data(_ff().LLMFullResponseStartFrame(), types.SimpleNamespace(_settings=None))
+        _data(_ff().LLMFullResponseStartFrame(), source)
     )
 
-    # DESIRED behavior: the span should be parented under a turn. It currently is
-    # not (parent_span_id is None), so this xfails until the fallback lands.
-    assert obs._active_llm_span.parent_span_id is not None
+    assert obs._active_llm_span.parent_span_id == turn.span_id
+    assert obs._llm_operations.get_active(source).parent_span is turn
 
 
 @pytest.mark.asyncio
-async def test_llm_orphan_does_not_auto_open_turn() -> None:
+async def test_llm_before_first_external_turn_does_not_auto_open_turn() -> None:
     # Guards: the `and not self._using_external_turn_tracking` branch — no turn auto-opened.
     from noveum_trace.core.trace import Trace
     from noveum_trace.integrations.pipecat.pipecat_observer import NoveumTraceObserver
@@ -666,6 +653,7 @@ async def test_llm_orphan_does_not_auto_open_turn() -> None:
     # No new turn span was opened; the only span is the LLM span itself.
     assert obs._current_turn_span is None
     assert [s.name for s in trace.spans] == ["pipecat.llm"]
+    assert obs._active_llm_span.parent_span_id is None
 
 
 # --------------------------------------------------------------------------- #

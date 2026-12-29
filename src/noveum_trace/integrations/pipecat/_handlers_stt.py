@@ -143,6 +143,7 @@ class _STTHandlersMixin(_PipecatObserverMixinBase):
             self._active_stt_span.attributes["pipecat_span_status"] = "cancelled"
             self._active_stt_span.finish()
             self._active_stt_span = None
+            self._stt_parent_is_fallback = False
 
         # Ensure a turn is open
 
@@ -155,6 +156,9 @@ class _STTHandlersMixin(_PipecatObserverMixinBase):
         )
         if span:
             self._active_stt_span = span
+            self._stt_parent_is_fallback = (
+                self._current_turn_span is None and self._last_turn_span is not None
+            )
             self._last_stt_span = None
             self._last_stt_metric_processor = None
             # The first metric-producing STT processor observed for this
@@ -316,6 +320,7 @@ class _STTHandlersMixin(_PipecatObserverMixinBase):
         self._last_stt_span = span
         self._last_stt_metric_processor = self._stt_metric_processor or source
         self._active_stt_span = None
+        self._stt_parent_is_fallback = False
         self._stt_metric_processor = None
         self._stt_start_frame_id = None
         # Reset source pin so next utterance re-pins on its first audio frame

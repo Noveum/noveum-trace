@@ -374,43 +374,45 @@ async def test_mute_events_carry_exact_names() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# TM-13 — current pin (green): after turn end, no fallback ref exists          #
+# TM-13 — use the most recent turn without reopening it
 # --------------------------------------------------------------------------- #
 @pytest.mark.asyncio
-async def test_after_turn_end_no_current_turn_or_fallback_ref() -> None:
-    # Guards (observe-then-pin, current design): after _end_current_turn there
-    # is no _current_turn_span and NO _last_turn_span fallback attribute — this
-    # is the precondition that makes the next child span orphan (see XFAIL).
+async def test_child_span_prefers_current_turn_over_previous_turn() -> None:
     obs = _obs_with_trace()
     await obs._start_new_turn()
     await obs._end_current_turn()
+    await obs._start_new_turn()
+    turn = obs._current_turn_span
+    assert turn.parent_span_id is None
+    assert obs._create_child_span(SPAN_STT).parent_span_id == turn.span_id
 
-    assert obs._current_turn_span is None
-    assert getattr(obs, "_last_turn_span", None) is None
 
-
-# --------------------------------------------------------------------------- #
-# TM-13 — XFAIL: child span created after turn end SHOULD reparent under a turn #
-# --------------------------------------------------------------------------- #
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issues 1&2 (PIPECAT_SPAN_HIERARCHY_ISSUES.md): after a turn ends "
-    "there is no _last_turn_span fallback, so STT/TTS/LLM child spans created "
-    "before the next turn orphan to the trace root. Flips to xpass when the "
-    "_last_turn_span fallback fix lands.",
-)
 @pytest.mark.asyncio
-async def test_child_span_after_turn_end_should_not_orphan() -> None:
-    # Guards: the root-cause precondition for orphan spans. Asserts the DESIRED
-    # behavior (parented, not root); currently fails because the fix is absent.
+async def test_child_span_uses_most_recently_ended_turn() -> None:
     obs = _obs_with_trace()
     await obs._start_new_turn()
     await obs._end_current_turn()
-
-    # Exactly how the STT/TTS handlers create their spans — parent_span is the
-    # (now None) current turn span.
+    await obs._start_new_turn()
+    turn = obs._current_turn_span
+    await obs._end_current_turn()
     child = obs._create_child_span(SPAN_STT, parent_span=obs._current_turn_span)
-
     assert child.name == SPAN_STT
-    # DESIRED: the child should fall back to the just-ended turn, not orphan.
-    assert child.parent_span_id is not None
+    assert child.parent_span_id == turn.span_id
+    nested = obs._create_child_span("custom", parent_span=child)
+    assert nested.parent_span_id == child.span_id
+    assert obs._current_turn_span is None
+    assert turn.is_finished()
+
+
+@pytest.mark.asyncio
+async def test_reused_observer_does_not_parent_to_previous_conversation() -> None:
+    obs = _obs_with_trace(record_audio=False)
+    await obs._start_new_turn()
+    with patch.object(obs, "_get_client") as get_client:
+        await obs._finish_conversation()
+        get_client.return_value.start_trace.return_value = Trace(
+            name="pipecat.conversation"
+        )
+        await obs.on_pipeline_started()
+
+    assert obs._create_child_span(SPAN_STT).parent_span_id is None

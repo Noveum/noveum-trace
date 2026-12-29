@@ -32,6 +32,7 @@ class _PipecatObserverState:
 
     _trace: Any
     _current_turn_span: Any
+    _last_turn_span: Any
     _current_turn_number: int
     _turn_start_time: Optional[float]
     _pending_turn_eou_metrics: dict[str, Any]
@@ -86,6 +87,7 @@ class _PipecatObserverState:
 
     _vad_present: bool
     _active_stt_span: Any
+    _stt_parent_is_fallback: bool
     _stt_source_processor: Any
     _vad_speech_start_time: Optional[float]
     _stt_interim_results: list[dict[str, Any]]
@@ -126,6 +128,9 @@ class _PipecatObserverState:
 
 class _PipecatObserverMethods(Protocol):
     """Methods implemented on ``NoveumTraceObserver`` that mixins call."""
+
+    @property
+    def _turn_parent_span(self) -> Any: ...
 
     def _create_child_span(
         self,
@@ -185,6 +190,9 @@ class _PipecatObserverMixinBase(_PipecatObserverState):
     """Runtime: state attrs only. Type-check: same methods as ``_PipecatObserverMethods``."""
 
     if TYPE_CHECKING:
+
+        @property
+        def _turn_parent_span(self) -> Any: ...
 
         def _create_child_span(
             self,

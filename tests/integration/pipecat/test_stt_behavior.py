@@ -2,20 +2,12 @@
 
 Covers ``_handlers_stt._STTHandlersMixin``: the VAD-gated ``pipecat.stt`` span
 lifecycle, final-transcript / interim attribution, source-pinned audio buffering,
-and the documented trace-root orphan bug under external turn tracking.
+and between-turn parenting under external turn tracking.
 
 Per PIPECAT_TEST_PLAN.md these are written against a REAL ``Trace`` + a real
 ``pipecat.turn`` span and REAL pipecat frames — they assert span *names*,
 attribute *values*, real *parenting* (``parent_span_id``), ``SpanEvent`` names,
 and the custom ``pipecat_span_status`` string — never "a mock was called".
-
-XFAIL policy (STT-1/STT-2): the orphan bug (Issues 1 & 2 in
-PIPECAT_SPAN_HIERARCHY_ISSUES.md) means a span created under external turn
-tracking with no open turn currently parents to None. We assert the DESIRED
-behavior (``parent_span_id is not None``) under ``xfail(strict=True)`` so the
-test flips to xpass the moment the ``_last_turn_span`` fallback lands. The
-genuinely-correct current values (input_type/is_final/status) are pinned in a
-SEPARATE non-xfail test so they act as real green regression guards.
 """
 
 from __future__ import annotations
@@ -54,57 +46,87 @@ def _direction():
 
 
 # --------------------------------------------------------------------------- #
-# STT-1 — XFAIL: final TranscriptionFrame orphans under external tracking      #
+# STT-1 — transcription between externally tracked turns
 # --------------------------------------------------------------------------- #
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue 1: final transcript orphans to trace-root under external "
-    "tracking with no open turn; flips to xpass when the _last_turn_span "
-    "fallback lands — see PIPECAT_SPAN_HIERARCHY_ISSUES.md",
-)
 @pytest.mark.asyncio
-async def test_stt1_transcription_orphan_should_be_parented(ff) -> None:
-    # Guards: silent change to the documented orphan (Issue 1); desired = parented.
+async def test_stt1_transcription_uses_last_turn(ff, real_trace_with_turn) -> None:
+    trace, turn = real_trace_with_turn
+    obs = _make_obs()
+    obs._trace, obs._current_turn_span = trace, turn
+    obs._using_external_turn_tracking = True
+    await obs._end_current_turn()
+
+    frame = ff.TranscriptionFrame(text="late", user_id="u", timestamp="ts")
+    await obs._handle_transcription(_data(frame))
+
+    assert _stt_spans(trace)[0].parent_span_id == turn.span_id
+
+
+# --------------------------------------------------------------------------- #
+# STT-2 — typed input between externally tracked turns
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_stt2_typed_input_uses_last_turn(ff, real_trace_with_turn) -> None:
+    trace, turn = real_trace_with_turn
+    obs = _make_obs()
+    obs._trace, obs._current_turn_span = trace, turn
+    obs._using_external_turn_tracking = True
+    await obs._end_current_turn()
+
+    frame = ff.InputTextRawFrame(text="typed")
+    await obs._handle_input_text(_data(frame))
+
+    assert _stt_spans(trace)[0].parent_span_id == turn.span_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "vad_in_gap, final_in_gap, expected_turn",
+    [
+        pytest.param(True, False, 2, id="new-utterance-before-turn-opens"),
+        pytest.param(True, True, 1, id="late-final-before-turn-opens"),
+        pytest.param(False, False, 1, id="utterance-started-in-first-turn"),
+    ],
+)
+async def test_vad_parent_across_external_turns(
+    ff, _direction, vad_in_gap, final_in_gap, expected_turn
+):
     from noveum_trace.core.trace import Trace
 
-    trace = Trace(name="pipecat.conversation")
     obs = _make_obs()
-    obs._trace = trace
+    obs._trace = Trace(name="pipecat.conversation")
     obs._using_external_turn_tracking = True
-    obs._current_turn_span = None
+    obs._vad_present = True
+    await obs._handle_turn_started(1)
+    first = obs._current_turn_span
+    if vad_in_gap:
+        await obs._handle_turn_ended(1)
 
-    frame = ff.TranscriptionFrame(text="orphaned", user_id="u", timestamp="ts")
-    await obs._handle_transcription(_data(frame, source=None))
+    await obs._handle_vad_stt_start(
+        _data(ff.VADUserStartedSpeakingFrame(), direction=_direction.UPSTREAM)
+    )
+    stt = obs._active_stt_span
+    assert stt.parent_span_id == first.span_id
+    if not vad_in_gap:
+        await obs._handle_turn_ended(1)
 
-    span = _stt_spans(trace)[0]
-    # DESIRED behavior: the span should live under a turn, not at the trace root.
-    assert span.parent_span_id is not None
+    final = ff.TranscriptionFrame(text="blue", user_id="u", timestamp="ts")
+    if final_in_gap:
+        await obs._handle_transcription(_data(final))
+    await obs._handle_turn_started(2)
+    second = obs._current_turn_span
+    expected = second if expected_turn == 2 else first
+    assert stt.parent_span_id == expected.span_id
+    if not final_in_gap:
+        await obs._handle_transcription(_data(final))
+    await obs._handle_turn_ended(2)
 
-
-# --------------------------------------------------------------------------- #
-# STT-2 — XFAIL orphan (typed input) + SOLID value guards (split)             #
-# --------------------------------------------------------------------------- #
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue 2: typed InputTextRawFrame orphans to trace-root under "
-    "external tracking with no open turn; flips to xpass when the "
-    "_last_turn_span fallback lands — see PIPECAT_SPAN_HIERARCHY_ISSUES.md",
-)
-@pytest.mark.asyncio
-async def test_stt2_typed_input_orphan_should_be_parented(ff) -> None:
-    # Guards: the typed-text face of the orphan bug (Issue 2); desired = parented.
-    from noveum_trace.core.trace import Trace
-
-    trace = Trace(name="pipecat.conversation")
-    obs = _make_obs()
-    obs._trace = trace
-    obs._using_external_turn_tracking = True
-    obs._current_turn_span = None
-
-    await obs._handle_input_text(_data(ff.InputTextRawFrame(text="typed"), source=None))
-
-    span = _stt_spans(trace)[0]
-    assert span.parent_span_id is not None
+    assert _stt_spans(obs._trace) == [stt]
+    assert stt.is_finished()
+    assert stt.attributes["stt.text"] == "blue"
+    assert stt.parent_span_id == expected.span_id
+    if expected_turn == 2:
+        assert second.attributes["turn.user_input"] == "blue"
 
 
 @pytest.mark.asyncio
